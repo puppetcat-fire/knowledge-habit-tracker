@@ -21,11 +21,13 @@
     </div>
     <section id="account-gate" class="account-gate" aria-label="账号">
       <div class="account-card">
-        <p class="eyebrow">习惯与实践</p>
-        <h1>点亮</h1>
-        <p class="account-lead">本机记录可直接使用游客模式。登录后，习惯与事件内容会同步保存到账户服务器。</p>
         <p class="account-back"><a href="/">← 回到 humansneeds.com</a></p>
-        <p class="account-lead">把下一步变成行动，把做过的事留下来。一个账号连接习惯记录与知识平台。</p>
+        <h1><span class="brand-mark" aria-hidden="true"></span>点亮</h1>
+        <p class="account-lead">一个账号连接习惯记录与知识平台。登录后，习惯与事件会同步保存到服务器。</p>
+        <div class="account-modes" role="group" aria-label="注册或登录">
+          <button id="account-mode-register" class="account-mode-button active" type="button">注册</button>
+          <button id="account-mode-login" class="account-mode-button" type="button">登录</button>
+        </div>
         <form id="account-form" class="form">
           <label class="field">
             <span>名字</span>
@@ -51,15 +53,11 @@
           </label>
           <button id="account-submit" class="primary" type="submit">注册并进入</button>
         </form>
-        <div class="account-modes" role="group" aria-label="注册或登录">
-          <button id="account-mode-register" class="account-mode-button active" type="button">注册</button>
-          <button id="account-mode-login" class="account-mode-button" type="button">登录</button>
-        </div>
+        <div id="account-error" class="report hidden" role="alert"></div>
         <div class="account-guest">
           <button id="account-guest" class="account-guest-button" type="button">先不登录，本地试用</button>
           <p class="account-guest-hint">游客记录保存在这个浏览器里，可在复盘页导出备份。</p>
         </div>
-        <div id="account-error" class="report hidden" role="alert"></div>
       </div>
     </section>
 
@@ -73,10 +71,12 @@
       </header>
 
       <nav class="nav" aria-label="主导航">
-        <div class="workspace-brand"><span class="brand-mark" aria-hidden="true"></span><div><strong>点亮</strong><span>习惯与实践</span></div></div>
-        <button id="sidebar-toggle" class="icon-button" type="button" aria-expanded="true" aria-label="收起侧边栏">☰</button>
+        <div class="sidebar-heading">
+          <div class="workspace-brand"><span class="brand-mark" aria-hidden="true"></span><div><strong>点亮</strong><span>习惯与实践</span></div></div>
+          <button id="sidebar-toggle" class="icon-button" type="button" aria-expanded="true" aria-label="收起侧边栏">☰</button>
+        </div>
         <button id="sidebar-clock" class="sidebar-clock" type="button" aria-label="打开当前计时">00:00:00</button>
-        <button class="nav-button" type="button" data-page-target="timer">首页 · 专注计时</button>
+        <button class="nav-button" type="button" data-page-target="timer">专注计时</button>
         <button class="nav-button" type="button" data-page-target="habit">习惯</button>
         <button class="nav-button" type="button" data-page-target="review">复盘</button>
         <a id="sidebar-platform-entry" class="nav-button" href="/platform/">知识平台</a>
@@ -84,7 +84,7 @@
         <button class="nav-button" type="button" data-page-target="overview">我的账户</button>
         <form id="todo-form" class="field">
           <label for="todo-text">随手记待办</label>
-          <input id="todo-text" type="text" maxlength="400" required autocomplete="off">
+          <input id="todo-text" type="text" maxlength="400" required autocomplete="off" placeholder="随手记待办">
           <button id="timer-quick-save" class="secondary" type="submit">添加待办</button>
         </form>
         <div id="todo-list" class="sidebar-todos"></div>
@@ -106,11 +106,13 @@
               <span id="habit-reminder" class="inline-badge hidden"></span>
             </div>
 
-            <section id="habit-start" aria-label="选择本次习惯">
-              <div id="habit-recommendations" class="habit-picker-list"></div>
-              <button id="new-unnamed-habit" class="secondary" type="button">从未命名的新习惯开始</button>
+            <section class="habit-chooser" aria-label="选择本次习惯">
+              <div id="habit-start">
+                <div id="habit-recommendations" class="habit-picker-list"></div>
+                <button id="new-unnamed-habit" class="secondary" type="button">从未命名的新习惯开始</button>
+              </div>
+              <button id="habit-picker-toggle" class="icon-button" type="button" aria-expanded="false" aria-controls="habit-picker">搜索所有习惯</button>
             </section>
-            <button id="habit-picker-toggle" class="icon-button" type="button" aria-expanded="false" aria-controls="habit-picker">搜索所有习惯</button>
             <div id="habit-picker" class="picker hidden">
               <div class="picker-header">
                 <div>
@@ -153,13 +155,13 @@
             <button id="timer-action-choices-close" class="icon-button" type="button">收起选择</button>
             </div>
 
-            <p id="guest-offline-status" class="meta-note" role="status"></p>
             <div class="timer-readout">
               <div id="timer-display" class="timer-display">00:00:00</div>
               <div class="timer-actions">
                 <button id="timer-start" class="primary" type="button">开始计时</button>
                 <button id="timer-finish" class="secondary" type="button">结束计时</button>
               </div>
+              <p id="guest-offline-status" class="meta-note" role="status"></p>
             </div>
 
             <div id="node-aim-line" class="aim-line hidden">
