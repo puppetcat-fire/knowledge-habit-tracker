@@ -2846,6 +2846,7 @@
     elements.timerPredictionInput.value = state.timer.predictedAction;
     activePage = "timer";
     customNodeOverlay = await loadRemoteNodeOverlay();
+    window.KHTAccountForm.showBinding(currentUser);
     showApp();
     if (!appBooted) {
       bootApp();
@@ -2949,81 +2950,24 @@
       fallbackToLocal();
       return;
     }
-    const nameInput = document.getElementById("account-name");
-    const passwordInput = document.getElementById("account-password");
-    const submitButton = document.getElementById("account-submit");
-    const errorBox = document.getElementById("account-error");
-    const registerButton = document.getElementById("account-mode-register");
-    const loginButton = document.getElementById("account-mode-login");
     const logoutButton = document.getElementById("account-logout");
-    const guestButton = document.getElementById("account-guest");
-    let mode = "register";
-    let busy = false;
-
-    function showError(message) {
-      if (!errorBox) {
-        return;
-      }
-      errorBox.textContent = message || "";
-      errorBox.classList.toggle("hidden", !message);
-    }
-
-    function setMode(next) {
-      mode = next;
-      registerButton.classList.toggle("active", mode === "register");
-      loginButton.classList.toggle("active", mode === "login");
-      passwordInput.setAttribute("autocomplete", mode === "register" ? "new-password" : "current-password");
-      submitButton.textContent = mode === "register" ? "注册并进入" : "登录";
-      showError("");
-    }
-
-    registerButton.addEventListener("click", () => setMode("register"));
-    loginButton.addEventListener("click", () => setMode("login"));
-
-    if (guestButton) {
-      guestButton.addEventListener("click", () => enterGuest());
-    }
-
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (busy || currentUser) {
-        return;
-      }
-      window.clearTimeout(sessionRetryTimer);
-      retrySessionOnReconnect = false;
-      busy = true;
-      submitButton.disabled = true;
-      guestButton.disabled = true;
-      showError("");
-      try {
-        const response = await window.fetch(mode === "register" ? "/api/register" : "/api/login", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: nameInput.value.trim(), password: passwordInput.value })
-        });
-        const data = await readJsonResponse(response);
-        if (!response.ok || !data || !data.ok || !data.user) {
-          const fallbackMessage = mode === "register" ? "注册失败，请稍后再试。" : "登录失败，请稍后再试。";
-          showError((data && data.message) || fallbackMessage);
-          return;
-        }
-        passwordInput.value = "";
-        currentUser = data.user;
+    document.getElementById("account-guest").addEventListener("click", () => enterGuest());
+    window.KHTAccountForm.setup({
+      signedIn: () => Boolean(currentUser || guestMode),
+      onStart() {
+        window.clearTimeout(sessionRetryTimer);
+        retrySessionOnReconnect = false;
+      },
+      async onSignedIn(user) {
+        currentUser = user;
         guestMode = false;
-        try {
-          localStorage.removeItem(GUEST_KEY);
-        } catch { /* 本地存档不可用时忽略 */ }
+        try { localStorage.removeItem(GUEST_KEY); } catch { /* 本地存档不可用 */ }
         syncGuestChrome();
         await enterApp();
-      } catch (error) {
+      },
+      onFailure() {
         currentUser = null;
         stateSync = null;
-        showError(error instanceof TypeError ? "无法连接到账号服务。请稍后再试；本地开发可用 start-product.cmd 启动服务。" : error.message || "连接失败，请稍后再试。");
-      } finally {
-        busy = false;
-        submitButton.disabled = false;
-        guestButton.disabled = false;
       }
     });
 
@@ -3050,7 +2994,6 @@
       });
     }
 
-    setMode("register");
     let resumingGuest = false;
     try {
       resumingGuest = localStorage.getItem(GUEST_KEY) === "1";

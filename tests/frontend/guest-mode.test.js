@@ -26,6 +26,7 @@ function loadGate(legacyFeedback = [], initiallyOffline = false) {
   delete require.cache[require.resolve(bundlePath)];
   require(bundlePath);
 
+  require("../../account-form.js");
   globalThis.__KHT_LOCAL_ONLY__ = false;
 
   require("../../product-rules");

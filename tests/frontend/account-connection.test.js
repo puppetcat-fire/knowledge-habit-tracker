@@ -5,6 +5,7 @@ describe.each([["习惯页", "index.html", "app.js"], ["知识页", "platform.ht
   beforeEach(() => {
     localStorage.clear();
     document.documentElement.innerHTML = fs.readFileSync(path.join(__dirname, "../..", html), "utf8");
+    require("../../account-form.js");
     globalThis.__KHT_LOCAL_ONLY__ = false;
     window.fetch = vi.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({ ok: false }) });
     global.confirm = vi.fn(() => true);

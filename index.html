@@ -10,6 +10,7 @@
     <title>点亮习惯记录器</title>
     <meta name="theme-color" content="#f3f6fa" />
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="account-form.css" />
   </head>
   <body>
     <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -27,8 +28,10 @@
         <div class="account-modes" role="group" aria-label="注册或登录">
           <button id="account-mode-register" class="account-mode-button active" type="button">注册</button>
           <button id="account-mode-login" class="account-mode-button" type="button">登录</button>
+          <button id="account-mode-reset" class="account-mode-button" type="button" hidden>忘记密码</button>
         </div>
-        <form id="account-form" class="form">
+        <p id="reset-help" hidden>输入已绑定的邮箱。未绑定邮箱的老账号，请用原名字和密码登录后补绑。</p>
+        <form id="account-form" class="form" method="post">
           <label class="field">
             <span>名字</span>
             <input
@@ -50,6 +53,10 @@
               autocomplete="new-password"
               placeholder="8–72 个字符"
             />
+          </label>
+          <label class="field" hidden>
+            <span>确认新密码</span>
+            <input id="account-confirm" type="password" required disabled maxlength="72" autocomplete="new-password" placeholder="再次输入新密码">
           </label>
           <button id="account-submit" class="primary" type="submit">注册并进入</button>
         </form>
@@ -224,6 +231,7 @@
                 </div>
               </div>
               <div class="hero-actions">
+                <button id="account-bind" class="icon-button subtle" type="button" hidden>绑定邮箱</button>
                 <button id="account-logout" class="icon-button subtle" type="button">退出</button>
                 <details class="account-backup-tools"><summary>两个系统的完整备份</summary>
                   <button id="account-backup-export" class="secondary" type="button">导出完整账户备份</button>
@@ -625,6 +633,7 @@
     <script src="seed-trees/seed-trees.js"></script>
     <script src="state-sync.js"></script>
     <script src="product-rules.js"></script>
+    <script src="account-form.js"></script>
     <script src="account-backup.js"></script>
     <script src="app.js"></script>
   </body>

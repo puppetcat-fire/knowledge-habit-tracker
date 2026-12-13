@@ -9,6 +9,7 @@ const { installArchiveService } = require("./archive-service");
 const { installProfileService } = require("./profile-service");
 const { installPracticeDiscussion } = require("./practice-discussion");
 const { recoverTransactions } = require("./storage-transaction");
+const { installAccountEmail, createMailer, normalizeEmail } = require("./account-email");
 
 const ROOT_DIR = __dirname;
 const SESSION_COOKIE = "kht_session";
@@ -36,6 +37,8 @@ const HABIT_PUBLIC_FILES = new Map([
   ["/habit/state-sync.js", "state-sync.js"],
   ["/habit/product-rules.js", "product-rules.js"],
   ["/habit/account-backup.js", "account-backup.js"],
+  ["/habit/account-form.js", "account-form.js"],
+  ["/habit/account-form.css", "account-form.css"],
   ["/habit/style.css", "style.css"],
   ["/habit/overlay.html", "overlay.html"],
   ["/habit/overlay.js", "overlay.js"],
@@ -49,6 +52,8 @@ const PLATFORM_PUBLIC_FILES = new Map([
   ["/platform/state-sync.js", "state-sync.js"],
   ["/platform/product-rules.js", "product-rules.js"],
   ["/platform/account-backup.js", "account-backup.js"],
+  ["/platform/account-form.js", "account-form.js"],
+  ["/platform/account-form.css", "account-form.css"],
   ["/platform/personal-home.js", "personal-home.js"],
   ["/platform/product.html", "product.html"],
   ["/platform/product.js", "product.js"],
@@ -130,6 +135,16 @@ function createApp(overrides = {}) {
     : (_req, _res, next) => next();
   app.use("/api/", limitApiRequest);
 
+  const send = overrides.sendAccountCode === undefined
+    ? createMailer(process.env.RESEND_API_KEY, process.env.ACCOUNT_MAIL_FROM)
+    : overrides.sendAccountCode;
+  const emailVerification = Boolean(send) || process.env.ACCOUNT_EMAIL_REQUIRED === "true" || overrides.requireEmail === true;
+  const registrationEmail = installAccountEmail(app, config, {
+    readUsers, authenticate, writeJsonFile, verifyPassword, hashPassword, authLimiter,
+    sendLimiter: createRateLimiter(15 * 60 * 1000, 10), send
+  });
+  const accountView = user => ({ id: user.id, name: user.name, ...(emailVerification ? { emailBound: Boolean(user.email) } : {}) });
+
   PUBLIC_REDIRECTS.forEach((target, route) => {
     app.get(route, (req, res) => {
       res.redirect(301, target + req.originalUrl.slice(req.path.length));
@@ -140,6 +155,7 @@ function createApp(overrides = {}) {
   app.use("/tools", express.static(path.join(ROOT_DIR, "tools"), { maxAge: 0, etag: false }));
 
   const runtime = {
+    ...(emailVerification ? { emailVerification: true } : {}),
     habitUrl: config.habitUrl || "/habit/",
     platformUrl: config.platformUrl || "/platform/",
     ...(config.communityEnabled ? { communityUrl: "/review/" } : {})
@@ -283,18 +299,19 @@ ${worker}`
           message: "这个名字已经被注册了，换一个吧。"
         });
       }
+      const email = emailVerification ? registrationEmail(req, res, users) : null;
+      if (emailVerification && !email) return;
       const record = {
         id: createUserId(),
         name,
-        salt: nodeCrypto.randomBytes(16).toString("hex"),
-        hash: ""
+        ...(email ? { email } : {}),
+        ...hashPassword(password)
       };
-      record.hash = nodeCrypto.scryptSync(password, record.salt, SCRYPT_KEYLEN).toString("hex");
       users.push(record);
       writeJsonFile(config.usersPath, users);
-      const token = createSession(config, record.id);
+      const token = createSession(config, record);
       res.setHeader("Set-Cookie", sessionCookie(token, config));
-      return res.status(201).json({ ok: true, user: { id: record.id, name: record.name } });
+      return res.status(201).json({ ok: true, user: accountView(record) });
     } catch (error) {
       return handleServerError(res, error);
     }
@@ -304,19 +321,20 @@ ${worker}`
     const payload = req.body && typeof req.body === "object" ? req.body : {};
     const name = typeof payload.name === "string" ? payload.name.trim() : "";
     const password = typeof payload.password === "string" ? payload.password : "";
-    if (!name || name.length > 24 || password.length < 8 || password.length > 72) return res.status(401).json({ ok: false, code: "INVALID_LOGIN", message: "名字或密码不对。" });
+    if (!name || name.length > 254 || password.length < 8 || password.length > 72) return res.status(401).json({ ok: false, code: "INVALID_LOGIN", message: "名字或密码不对。" });
     try {
-      const user = readUsers(config).find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
-      if (!user || !verifyPassword(password, user)) {
+      const email = normalizeEmail(name);
+      const user = readUsers(config).find(candidate => email ? candidate.email === email : candidate.name.toLowerCase() === name.toLowerCase());
+      if (!verifyPassword(password, user)) {
         return res.status(401).json({
           ok: false,
           code: "INVALID_LOGIN",
           message: "名字或密码不对。"
         });
       }
-      const token = createSession(config, user.id);
+      const token = createSession(config, user);
       res.setHeader("Set-Cookie", sessionCookie(token, config));
-      return res.json({ ok: true, user: { id: user.id, name: user.name } });
+      return res.json({ ok: true, user: accountView(user) });
     } catch (error) {
       return handleServerError(res, error);
     }
@@ -340,11 +358,12 @@ ${worker}`
   });
 
   app.get("/api/me", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     const user = authenticate(config, req);
     if (!user) {
       return res.status(401).json({ ok: false, code: "UNAUTHENTICATED" });
     }
-    return res.json({ ok: true, user: { id: user.id, name: user.name } });
+    return res.json({ ok: true, user: accountView(user) });
   });
 
   const graph = createDemandGraph({
@@ -1498,14 +1517,19 @@ function createUserId() {
   return nodeCrypto.randomBytes(12).toString("hex");
 }
 
-function createSession(config, userId) {
+function hashPassword(password) {
+  const salt = nodeCrypto.randomBytes(16).toString("hex");
+  return { salt, hash: nodeCrypto.scryptSync(password, salt, SCRYPT_KEYLEN).toString("hex") };
+}
+
+function createSession(config, user) {
   const sessions = readSessions(config);
   Object.keys(sessions).forEach((key) => {
     const createdAt = Date.parse(sessions[key].createdAt);
     if (!Number.isFinite(createdAt) || Date.now() - createdAt > config.sessionMaxAgeMs) delete sessions[key];
   });
   const token = nodeCrypto.randomBytes(32).toString("hex");
-  sessions[token] = { userId, createdAt: new Date().toISOString() };
+  sessions[token] = { userId: user.id, authVersion: user.authVersion || 0, createdAt: new Date().toISOString() };
   writeJsonFile(config.sessionsPath, sessions);
   return token;
 }
@@ -1521,11 +1545,14 @@ function authenticate(config, req) {
   }
   const createdAt = Date.parse(session.createdAt);
   if (!Number.isFinite(createdAt) || Date.now() - createdAt > config.sessionMaxAgeMs) return null;
-  return readUsers(config).find((user) => user.id === session.userId) || null;
+  const user = readUsers(config).find(item => item.id === session.userId);
+  return user && (user.authVersion || 0) === (session.authVersion || 0) ? user : null;
 }
 
 function verifyPassword(password, user) {
   if (!user || typeof user.salt !== "string" || typeof user.hash !== "string") {
+    // 未注册的邮箱也做同样的密码计算，避免通过响应时间查询账号。
+    nodeCrypto.scryptSync(password, "00000000000000000000000000000000", SCRYPT_KEYLEN);
     return false;
   }
   const expected = Buffer.from(user.hash, "hex");

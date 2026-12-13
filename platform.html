@@ -7,6 +7,7 @@
     <title>知识共建共享平台</title>
     <meta name="theme-color" content="#101e32" />
     <link rel="stylesheet" href="platform.css" />
+    <link rel="stylesheet" href="account-form.css" />
   </head>
   <body>
     <a class="skip-link" href="#atlas-stage">跳到知识图谱</a>
@@ -22,7 +23,13 @@
         <p class="eyebrow">点亮知识平台</p>
         <h1>知识共建共享平台</h1>
         <p class="account-lead">节点上挂的是人真正做过的一次。</p>
-        <form id="account-form" class="form">
+        <div class="account-modes" role="group" aria-label="注册或登录">
+          <button id="account-mode-register" class="account-mode-button active" type="button">注册</button>
+          <button id="account-mode-login" class="account-mode-button" type="button">登录</button>
+          <button id="account-mode-reset" class="account-mode-button" type="button" hidden>忘记密码</button>
+        </div>
+        <p id="reset-help" hidden>输入已绑定的邮箱。未绑定邮箱的老账号，请用原名字和密码登录后补绑。</p>
+        <form id="account-form" class="form" method="post">
           <label class="field">
             <span>名字</span>
             <input
@@ -45,12 +52,12 @@
               placeholder="8–72 个字符"
             />
           </label>
+          <label class="field" hidden>
+            <span>确认新密码</span>
+            <input id="account-confirm" type="password" required disabled maxlength="72" autocomplete="new-password" placeholder="再次输入新密码">
+          </label>
           <button id="account-submit" class="primary" type="submit">注册并进入</button>
         </form>
-        <div class="account-modes" role="group" aria-label="注册或登录">
-          <button id="account-mode-register" class="account-mode-button active" type="button">注册</button>
-          <button id="account-mode-login" class="account-mode-button" type="button">登录</button>
-        </div>
         <div id="account-error" class="report hidden" role="alert"></div>
       </div>
     </section>
@@ -72,6 +79,7 @@
             <label class="field"><span>选择完整账户备份</span><input id="account-backup-file" type="file" accept="application/json,.json"></label>
             <p id="account-backup-status" class="detail-meta hidden" role="status"></p><button id="account-backup-confirm" class="primary" type="button" hidden>确认恢复为私人内容</button>
           </div></details>
+          <button id="account-bind" class="link-button" type="button" hidden>绑定邮箱</button>
           <button id="account-logout" class="link-button" type="button">退出</button>
           </div></details>
           <a class="platform-link" href="/habit/">习惯记录</a>
@@ -106,6 +114,7 @@
     <script src="seed-trees/seed-trees.js"></script>
     <script src="state-sync.js"></script>
     <script src="product-rules.js"></script>
+    <script src="account-form.js"></script>
     <script src="account-backup.js"></script>
     <script src="platform.js"></script>
     <script src="personal-home.js"></script>

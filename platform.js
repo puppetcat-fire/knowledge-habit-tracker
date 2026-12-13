@@ -2070,6 +2070,7 @@
     state = nextState ? normalizeState(nextState) : cloneDefaultState();
     await loadUserTutorials();
     await loadOverlay();
+    window.KHTAccountForm.showBinding(currentUser);
     showApp();
     if (!platformBooted) {
       bootPlatform();
@@ -2134,9 +2135,7 @@
       return;
     }
     const data = await readJsonResponse(response);
-    if (!data || !data.user) {
-      return;
-    }
+    if (!data?.user || currentUser || document.getElementById("account-submit").disabled) return;
     currentUser = data.user;
     const destination = sharedPageReturn();
     if (destination) {
@@ -2146,6 +2145,8 @@
     try {
       await enterApp();
     } catch {
+      currentUser = null;
+      stateSync = null;
       showGate();
     }
   }
@@ -2157,70 +2158,22 @@
       fallbackToLocal();
       return;
     }
-    const nameInput = document.getElementById("account-name");
-    const passwordInput = document.getElementById("account-password");
-    const submitButton = document.getElementById("account-submit");
-    const errorBox = document.getElementById("account-error");
-    const registerButton = document.getElementById("account-mode-register");
-    const loginButton = document.getElementById("account-mode-login");
     const logoutButton = document.getElementById("account-logout");
-    let mode = "register";
-    let busy = false;
-
-    function showError(message) {
-      if (!errorBox) {
-        return;
-      }
-      errorBox.textContent = message || "";
-      errorBox.classList.toggle("hidden", !message);
-    }
-
-    function setMode(next) {
-      mode = next;
-      registerButton.classList.toggle("active", mode === "register");
-      loginButton.classList.toggle("active", mode === "login");
-      passwordInput.setAttribute("autocomplete", mode === "register" ? "new-password" : "current-password");
-      submitButton.textContent = mode === "register" ? "注册并进入" : "登录";
-      showError("");
-    }
-
-    registerButton.addEventListener("click", () => setMode("register"));
-    loginButton.addEventListener("click", () => setMode("login"));
-
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (busy) {
-        return;
-      }
-      busy = true;
-      submitButton.disabled = true;
-      showError("");
-      try {
-        const response = await window.fetch(mode === "register" ? "/api/register" : "/api/login", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: nameInput.value.trim(), password: passwordInput.value })
-        });
-        const data = await readJsonResponse(response);
-        if (!response.ok || !data || !data.ok || !data.user) {
-          const fallbackMessage = mode === "register" ? "注册失败，请稍后再试。" : "登录失败，请稍后再试。";
-          showError((data && data.message) || fallbackMessage);
-          return;
-        }
-        passwordInput.value = "";
-        currentUser = data.user;
+    window.KHTAccountForm.setup({
+      initialMode: sharedPageReturn() ? "login" : "register",
+      signedIn: () => Boolean(currentUser),
+      async onSignedIn(user) {
+        currentUser = user;
         const destination = sharedPageReturn();
         if (destination) {
           window.location.replace(destination);
           return;
         }
         await enterApp();
-      } catch (error) {
-        showError(error instanceof TypeError ? "无法连接到账号服务。请稍后再试；本地开发可用 start-product.cmd 启动服务。" : error.message || "连接失败，请稍后再试。");
-      } finally {
-        busy = false;
-        submitButton.disabled = false;
+      },
+      onFailure() {
+        currentUser = null;
+        stateSync = null;
       }
     });
 
@@ -2238,7 +2191,6 @@
       });
     }
 
-    setMode(sharedPageReturn() ? "login" : "register");
     resolveInitialSession();
   }
 

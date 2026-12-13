@@ -1,0 +1,55 @@
+#account-gate [hidden], #account-bind[hidden], .email-tip:empty, .bind-dialog p:empty { display: none; }
+#account-gate .account-modes { margin: 0; gap: 6px; }
+#account-gate .account-mode-button { flex: 1; min-height: 44px; padding: 8px 4px; font-size: 14px; }
+#account-gate .account-card, #account-form, .email-fields, .email-fields .field { min-width: 0; }
+#account-gate .account-card { gap: 12px; padding-block: 22px; }
+#account-gate .account-lead { font-size: 14px; }
+#account-form, .email-fields { display: grid; gap: 10px; }
+#account-form .field, .bind-dialog .field { gap: 4px; }
+#account-form input, .bind-dialog input {
+  min-width: 0;
+  width: 100%;
+  padding: 9px 12px;
+  min-height: 44px;
+  border: 1px solid var(--line-dark, #c6d2e2);
+  background: var(--aside, #f9fbfd);
+  color: var(--ink, #213149);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 16px;
+}
+.email-code-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.email-code-row button {
+  border-radius: 8px;
+  border: 1px solid var(--line-dark, #b9c7da);
+  background: transparent;
+  color: var(--ink, #264bad);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 6px 10px;
+}
+.email-code-row button:disabled, #account-bind:disabled { cursor: default; opacity: .8; }
+#reset-help, .email-tip, .bind-dialog p { font-size: 13px; margin: 0; line-height: 1.6; }
+#account-error { font-size: 14px; margin: 0; }
+body:has(#platform-root) #account-form { margin-top: 16px; }
+body:has(#platform-root) #reset-help { margin-top: 12px; }
+.bind-dialog {
+  width: min(420px, 94vw);
+  padding: 22px;
+  background: var(--aside, white);
+  color: var(--ink, #213149);
+  border: 1px solid var(--line-dark, #c6d2e2);
+  border-radius: 16px;
+}
+.bind-dialog::backdrop { background: #10203280; }
+.bind-dialog h2 { margin: 0; font-size: 20px; }
+.bind-dialog .form { display: grid; gap: 12px; }
+.bind-dialog button { min-height: 44px; }
+@media (max-width: 480px) {
+  #account-gate { padding: 10px; }
+  #account-gate .account-card { padding: 16px; gap: 10px; }
+  #account-gate .account-guest { padding-top: 10px; }
+  #account-gate .account-lead { font-size: 13px; }
+  #account-form, .email-fields { gap: 8px; }
+  #account-form input { padding-block: 7px; }
+}
