@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const seed = require("./seed-catalog");
 const { createHash } = require("node:crypto");
 const { commitTransaction } = require("./storage-transaction");
 const { tutorialInput, contentVersion, PRODUCT_WANTS_FILE, readProductWants, KNOWLEDGE_DEMANDS_FILE,
@@ -99,16 +100,15 @@ function installArchiveService(app, config, hooks) {
       const collision = (incoming, existing, ownerKey) => incoming.some((item) => !item || !ID.test(item.id) || existing.some((old) => old.id === item.id && old[ownerKey] !== user.id));
       if (collision(archive.nodes, custom.nodes, "ownerId") || collision(archive.trees, custom.trees, "ownerId") || collision(archive.tutorials, methods, "authorId") || collision(archive.records, records, "authorId")) return res.status(409).json({ ok: false, message: "备份标识与另一账户的内容冲突，已停止导入；不会覆盖别人。" });
       const trees = archive.trees.map((tree) => {
-        if (typeof tree.name !== "string" || !tree.name.trim() || tree.name.length > 40 || tree.id === "k9-math") throw new Error("知识树格式不合法。");
+        if (typeof tree.name !== "string" || !tree.name.trim() || tree.name.length > 40 || seed.trees.has(tree.id)) throw new Error("知识树格式不合法。");
         return { ...tree, ownerId: user.id, ownerName: user.name, visibility: "private" };
       });
-      const knownTrees = new Set(["k9-math", ...custom.trees.filter((tree) => tree.visibility === "public" || tree.ownerId === user.id).map((tree) => tree.id), ...trees.map((tree) => tree.id)]);
-      const seed = JSON.parse(fs.readFileSync(path.join(__dirname, "seed-trees", "k9-math.json"), "utf8"));
+      const knownTrees = new Set([...seed.trees.keys(), ...custom.trees.filter((tree) => tree.visibility === "public" || tree.ownerId === user.id).map((tree) => tree.id), ...trees.map((tree) => tree.id)]);
       const nodes = archive.nodes.map((node) => {
-        if (seed.nodes.some((item) => item.id === node.id) || !knownTrees.has(node.treeId) || typeof node.title !== "string" || !node.title || node.title.length > 40 || typeof node.goal !== "string" || !node.goal || node.goal.length > 200 || !Number.isInteger(node.estMinutes) || node.estMinutes < 5 || node.estMinutes > 15) throw new Error("备份里的节点格式不合法。");
+        if (seed.nodes.has(node.id) || !knownTrees.has(node.treeId) || typeof node.title !== "string" || !node.title || node.title.length > 40 || typeof node.goal !== "string" || !node.goal || node.goal.length > 200 || !Number.isInteger(node.estMinutes) || node.estMinutes < 5 || node.estMinutes > 15) throw new Error("备份里的节点格式不合法。");
         return { ...node, ownership: "personal", ownerId: user.id, ownerName: user.name, visibility: "private" };
       });
-      const nodeIds = new Set([...seed.nodes.map((node) => node.id), ...custom.nodes.map((node) => node.id), ...nodes.map((node) => node.id)]);
+      const nodeIds = new Set([...seed.nodes.keys(), ...custom.nodes.map((node) => node.id), ...nodes.map((node) => node.id)]);
       const ownNodeIds = new Set(nodes.map((node) => node.id));
       const edges = archive.edges.map((edge) => {
         if (!edge || !ID.test(edge.from) || !ID.test(edge.to) || !["prereq", "instance-of"].includes(edge.type) || (!ownNodeIds.has(edge.from) && !ownNodeIds.has(edge.to))) throw new Error("边类型或归属不合法。");
@@ -117,7 +117,7 @@ function installArchiveService(app, config, hooks) {
       const versionAliases = new Map();
       const existingTutorials = new Map(methods.filter((item) => item.authorId === user.id).map((item) => [item.id, item]));
       const tutorials = archive.tutorials.map((tutorial) => {
-        if (!knownTrees.has(tutorial.treeId) || !nodeIds.has(tutorial.nodeId) || !Array.isArray(tutorial.versions)) throw new Error("方法缺少目标或版本历史。");
+        if (!knownTrees.has(tutorial.treeId) || !nodeIds.has(tutorial.nodeId) || (seed.nodes.has(tutorial.nodeId) && !seed.nodeFor(tutorial.treeId, tutorial.nodeId)) || !Array.isArray(tutorial.versions)) throw new Error("方法缺少目标或版本历史。");
         const existing = existingTutorials.get(tutorial.id);
         if (existing && (existing.treeId !== tutorial.treeId || existing.nodeId !== tutorial.nodeId)) throw new Error("同一方法的知识目标与当前记录不一致。");
         const content = tutorialInput({ ...tutorial, visibility: "private" });
@@ -201,6 +201,10 @@ function installArchiveService(app, config, hooks) {
         (state.events || []).forEach((event) => remapSnapshot(event.tutorialSnapshot));
         if (state.forest) {
           remapSnapshot(state.forest.selectedTutorial);
+          const plan = state.forest.plan;
+          if (plan?.tutorialId && plan.tutorialVersion) {
+            plan.tutorialVersion = versionAliases.get(plan.tutorialId + "::" + plan.tutorialVersion) || plan.tutorialVersion;
+          }
           (state.forest.lightups || []).forEach((item) => remapSnapshot(item.tutorialSnapshot));
         }
         if (state.timer && state.timer.practiceContext) remapSnapshot(state.timer.practiceContext.tutorialSnapshot);

@@ -79,7 +79,7 @@ const PUBLIC_REDIRECTS = new Map([
 
 const SERVICE_NAME = "humansneeds-site";
 
-const SEED_NODE_FILE = path.join(ROOT_DIR, "seed-trees", "k9-math.json");
+const seed = require("./seed-catalog");
 const CUSTOM_NODE_TREE_ID = "k9-math";
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
@@ -369,7 +369,7 @@ ${worker}`
   const graph = createDemandGraph({
     directory: path.join(config.dataDir, "wants"),
     readJsonFile, writeJsonFile, readWants,
-    seed: JSON.parse(fs.readFileSync(SEED_NODE_FILE, "utf8")),
+    seed,
     moderatorId: overrides.demandModeratorId || process.env.DEMAND_MODERATOR_ID
   });
   app.get("/api/state/demand-graph", (req, res) => {
@@ -753,8 +753,7 @@ ${worker}`
       if (privateScope && req.body.visibility === "public") return res.status(400).json({ ok: false, message: "先公开展示知识树和节点，再分享这次实践。" });
       const visibility = privateScope || req.body.visibility === "private" ? "private" : "public";
       if (req.body.tutorialId) {
-        const seed = JSON.parse(fs.readFileSync(SEED_NODE_FILE, "utf8"));
-        const seedMethod = payload.treeId === seed.tree.id && seed.tutorials.find((tutorial) => tutorial.id === req.body.tutorialId && tutorial.nodeId === payload.nodeId);
+        const seedMethod = seed.tutorials.find((tutorial) => tutorial.treeId === payload.treeId && tutorial.id === req.body.tutorialId && tutorial.nodeId === payload.nodeId);
         const customMethods = readJsonFile(path.join(config.dataDir, "tutorials.json"), []);
         const customMethod = Array.isArray(customMethods) && customMethods.find((tutorial) => tutorial.id === req.body.tutorialId && tutorial.treeId === payload.treeId && tutorial.nodeId === payload.nodeId && (tutorial.visibility === "public" || tutorial.authorId === user.id));
         const validVersion = seedMethod ? req.body.tutorialVersion === (seedMethod.version || "seed-1") : customMethod && customMethod.versions.some((version) => version.version === req.body.tutorialVersion && (version.visibility === "public" || customMethod.authorId === user.id));
@@ -935,8 +934,15 @@ ${worker}`
       const data = readCustomNodes(config);
       const nodes = data.nodes.filter((node) => canAccessNode(config, node.treeId, node.id, user));
       const visible = new Set(nodes.map((node) => node.id));
-      getSeedNodeIds().forEach((id) => visible.add(id));
-      return res.json({ ok: true, nodes, edges: data.edges.filter((edge) => visible.has(edge.from) && visible.has(edge.to)), trees: data.trees.filter((tree) => tree.visibility === "public" || tree.ownerId === user.id) });
+      seed.nodes.forEach((node) => visible.add(node.id));
+      const confirmed = new Map();
+      for (const record of readRecords(config)) {
+        if (record.authorId !== user.id || !record.lightUp) continue;
+        const { treeId, nodeId } = record;
+        if (!seed.nodeFor(treeId, nodeId) && !nodes.some((node) => node.treeId === treeId && node.id === nodeId)) continue;
+        confirmed.set(treeId + "::" + nodeId, { treeId, nodeId });
+      }
+      return res.json({ ok: true, confirmedNodes: [...confirmed.values()], nodes, edges: data.edges.filter((edge) => visible.has(edge.from) && visible.has(edge.to)), trees: data.trees.filter((tree) => tree.visibility === "public" || tree.ownerId === user.id) });
     } catch (error) {
       return handleServerError(res, error);
     }
@@ -1271,28 +1277,29 @@ function readSessions(config) {
 
 function presentRecords(config, records, viewer) {
   const hasSources = records.some((record) => record.tutorialId && record.tutorialVersion);
-  const seed = hasSources ? JSON.parse(fs.readFileSync(SEED_NODE_FILE, "utf8")) : null;
   const custom = hasSources ? readJsonFile(path.join(config.dataDir, "tutorials.json"), []) : [];
   if (!Array.isArray(custom)) throw new Error("方法资料格式损坏。");
   const methods = new Map(custom.map((item) => [item.id, item]));
+  const nodes = new Map(readCustomNodes(config).nodes.map((node) => [node.treeId + "::" + node.id, node]));
   return records.map((record) => {
     // 社区保存的来源快照是完整的实践凭据。其他读者通过版本接口核对来源。
     const { sourceSnapshot, sourceFingerprint, visibilityRevision, ...publicFields } = record;
     void sourceSnapshot;
     void sourceFingerprint;
     void visibilityRevision;
-    const disclosed = record.authorId === viewer.id ? record : publicFields;
+    const node = seed.nodeFor(record.treeId, record.nodeId) || nodes.get(record.treeId + "::" + record.nodeId);
+    const disclosed = { ...(record.authorId === viewer.id ? record : publicFields), nodeTitle: node?.title, verifyHint: node?.verifyHint };
     if (!record.tutorialId || !record.tutorialVersion) return disclosed;
     const { treeId, nodeId, tutorialId, tutorialVersion } = record;
-    const seeded = treeId === seed.tree.id && seed.tutorials.some((item) =>
+    const seeded = seed.tutorials.find((item) => item.treeId === treeId &&
       item.id === tutorialId && item.nodeId === nodeId && (item.version || "seed-1") === tutorialVersion);
     const method = methods.get(tutorialId);
     const ownMethod = method?.authorId === viewer.id;
     const visible = method && method.treeId === treeId && method.nodeId === nodeId && (ownMethod || method.visibility === "public") &&
-      method.versions?.some((item) => item.version === tutorialVersion && (ownMethod || item.visibility === "public"));
-    if (seeded) return disclosed;
+      method.versions?.find((item) => item.version === tutorialVersion && (ownMethod || item.visibility === "public"));
+    if (seeded) return { ...disclosed, tutorialTitle: seeded.title };
     if (!visible) return { ...disclosed, tutorialId: null, tutorialVersion: null, tutorialUnavailable: true };
-    return method.archived ? { ...disclosed, tutorialArchived: true } : disclosed;
+    return { ...disclosed, tutorialTitle: visible.title, ...(method.archived ? { tutorialArchived: true } : {}) };
   });
 }
 
@@ -1319,7 +1326,7 @@ function hasCustomNode(config, treeId, nodeId) {
 }
 
 function canAccessNode(config, treeId, nodeId, user) {
-  if (treeId === CUSTOM_NODE_TREE_ID && getSeedNodeIds().has(nodeId)) return true;
+  if (seed.nodeFor(treeId, nodeId)) return true;
   const data = readCustomNodes(config);
   const tree = data.trees.find((item) => item.id === treeId);
   if (tree && tree.visibility === "private" && (!user.id || tree.ownerId !== user.id)) return false;
@@ -1337,7 +1344,7 @@ function createNodeId() {
 function validateNodePayload(body, config) {
   const payload = body && typeof body === "object" && !Array.isArray(body) ? body : {};
   const treeId = typeof payload.treeId === "string" ? payload.treeId : CUSTOM_NODE_TREE_ID;
-  if (treeId !== CUSTOM_NODE_TREE_ID && !readCustomNodes(config).trees.some((tree) => tree.id === treeId)) return { ok: false, message: "知识树不存在。" };
+  if (!seed.trees.has(treeId) && !readCustomNodes(config).trees.some((tree) => tree.id === treeId)) return { ok: false, message: "知识树不存在。" };
   const title = typeof payload.title === "string" ? payload.title.trim() : "";
   if (Array.from(title).length < 1 || Array.from(title).length > 40) {
     return { ok: false, message: "写上节点名字。" };
@@ -1356,7 +1363,7 @@ function validateNodePayload(body, config) {
   if (
     (linkType !== "prereq" && linkType !== "instance-of") ||
     !RECORD_SCOPE_PATTERN.test(anchorId) ||
-    (!(treeId === CUSTOM_NODE_TREE_ID && getSeedNodeIds().has(anchorId)) && !hasCustomNode(config, treeId, anchorId))
+    (!seed.nodeFor(treeId, anchorId) && !hasCustomNode(config, treeId, anchorId))
   ) {
     return { ok: false, message: "先选一个已有节点，说明它挂在哪里。" };
   }
@@ -1400,24 +1407,6 @@ function validateNodePatch(body) {
   return { ok: true, value };
 }
 
-let seedNodeIdsCache = null;
-
-// 节点标识以仓库种子树为准（k9-math.json 是唯一被接受的知识树）
-function getSeedNodeIds() {
-  if (seedNodeIdsCache) {
-    return seedNodeIdsCache;
-  }
-  let ids = new Set();
-  try {
-    const tree = JSON.parse(fs.readFileSync(SEED_NODE_FILE, "utf8"));
-    ids = new Set((Array.isArray(tree.nodes) ? tree.nodes : []).map((node) => node && node.id).filter(Boolean));
-  } catch {
-    ids = new Set();
-  }
-  seedNodeIdsCache = ids;
-  return seedNodeIdsCache;
-}
-
 /**
  * @returns {{ ok: true, value: { treeId: string, nodeId: string, text: string, images: Array<{ mediaType: string, buffer: Buffer }>, eventId: string | null } } | { ok: false, message: string }}
  */
@@ -1428,7 +1417,7 @@ function validateRecordPayload(body, config) {
   if (!RECORD_SCOPE_PATTERN.test(treeId) || !RECORD_SCOPE_PATTERN.test(nodeId)) {
     return { ok: false, message: "树或节点标识不合法。" };
   }
-  if (!(treeId === CUSTOM_NODE_TREE_ID && getSeedNodeIds().has(nodeId)) && !hasCustomNode(config, treeId, nodeId)) {
+  if (!seed.nodeFor(treeId, nodeId) && !hasCustomNode(config, treeId, nodeId)) {
     return { ok: false, message: "节点不在已知的知识树里。" };
   }
   const text = typeof payload.text === "string" ? payload.text.trim() : "";

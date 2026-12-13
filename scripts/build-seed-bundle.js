@@ -5,16 +5,9 @@ const SEED_DIR = path.join(__dirname, "..", "seed-trees");
 const OUTPUT_PATH = path.join(SEED_DIR, "seed-trees.js");
 
 function buildSeedBundle() {
-  const fileNames = fs
-    .readdirSync(SEED_DIR)
-    .filter((name) => name.endsWith(".json"))
-    .sort();
-
-  const trees = {};
-  fileNames.forEach((fileName) => {
-    const treeId = path.basename(fileName, ".json");
-    trees[treeId] = JSON.parse(fs.readFileSync(path.join(SEED_DIR, fileName), "utf8"));
-  });
+  const catalog = require("../seed-catalog");
+  const trees = Object.fromEntries(catalog.trees);
+  const fileNames = Object.keys(trees).map((id) => id + ".json");
 
   const serialized = JSON.stringify(trees, null, 2).replace(/\n/g, "\n  ");
   const contents = [

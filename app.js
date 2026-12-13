@@ -205,6 +205,13 @@
   };
 
   function bindEvents() {
+    document.addEventListener("click", async (event) => {
+      const link = event.target.closest?.("a[data-practice-return]");
+      if (!link || !stateSync || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      const sync = stateSync;
+      if (await sync.flush() && sync === stateSync) window.location.assign(link.href);
+    });
     if (elements.hubToggle) {
       elements.hubToggle.addEventListener("change", () => {
         state.settings.hubConnected = elements.hubToggle.checked;
@@ -792,6 +799,12 @@
     state.events.unshift(newEvent);
     if (newEvent.nodeId) {
       createLightUpDraft(newEvent);
+      const plan = state.forest.plan;
+      if (plan && plan.treeId === newEvent.treeId && plan.stepId === newEvent.nodeId) {
+        plan.remainingMs = Math.max(0, plan.remainingMs - elapsedMs);
+        delete plan.minutes;
+        delete plan.stepId;
+      }
     }
     state.timer.elapsedMs = 0;
     state.timer.running = false;
@@ -811,6 +824,14 @@
     saveState();
     render();
     showMessage(elements.timerReport, newEvent.report, true);
+    if (newEvent.nodeId && newEvent.treeId) {
+      const link = document.createElement("a");
+      link.className = "action-button";
+      link.href = elements.platformEntry.href.split("#")[0] + "#node/" + [newEvent.treeId, newEvent.nodeId].map(encodeURIComponent).join("/");
+      link.textContent = state.forest.plan ? "核对点亮草稿，继续计划" : "核对点亮草稿";
+      link.dataset.practiceReturn = "true";
+      elements.timerReport.append(document.createElement("br"), link);
+    }
     if (canRecordPracticeWant()) {
       const link = document.createElement("a");
       link.className = "action-button";
@@ -875,11 +896,14 @@
     const todayCount = countEventsOnDate(state.events, new Date());
     const streak = countDailyStreak(state.events);
     const nodeCandidates = buildNodeCandidates(state.events);
-    const litNodeIds = new Set(
-      state.forest.lightups
-        .filter((lightUp) => lightUp.status === "confirmed")
-        .map((lightUp) => lightUp.nodeId)
-    );
+    let confirmed = customNodeOverlay.confirmedNodes || [];
+    if (LOCAL_ONLY) {
+      try {
+        confirmed = JSON.parse(localStorage.getItem("knowledge-habit-practice-records") || "[]").filter((record) => record.lightUp);
+      } catch { confirmed = []; }
+    }
+    const litNodeIds = new Set(confirmed.concat(state.forest.lightups.filter((item) => item.status === "confirmed"))
+      .map((item) => item.treeId + "::" + item.nodeId).filter((key) => nodeIndex.has(key)));
     elements.overviewToday.textContent = `${todayCount} 次`;
     elements.overviewStreak.textContent = `${streak} 天`;
     elements.overviewActiveHabit.textContent = state.habit && state.habit.active ? state.habit.name : "未设置";
@@ -1375,8 +1399,12 @@
     }
     elements.nodeAimLine.classList.remove("hidden");
     if (node) {
-      const overMinutes = getElapsedMs() > Number(node.estMinutes) * 60000;
+      const plan = state.forest.plan;
+      const target = plan?.stepId === node.id && getNodeById(plan.treeId, plan.targetId);
+      const minutes = target ? plan.minutes : node.estMinutes;
+      const overMinutes = getElapsedMs() > Number(minutes) * 60000;
       elements.nodeAimLabel.textContent = `这次对着：${nodeTitle(node)} · 建议 ${node.estMinutes} 分钟${overMinutes ? " · 已超过建议时长" : ""}`;
+      if (target) elements.nodeAimLabel.textContent = `目标 · ${nodeTitle(target)} ｜ 本步 · ${nodeTitle(node)} ${minutes} 分钟（完整练习约 ${node.estMinutes} 分钟）${overMinutes ? " · 已超过计划时长" : ""}`;
       const method = state.timer.practiceContext?.tutorialSnapshot || state.forest.selectedTutorial;
       if (method) {
         elements.nodeAimLabel.textContent += ` · 方法：${method.title}`;
@@ -2143,6 +2171,7 @@
   function normalizeNodeOverlay(raw) {
     const source = raw && typeof raw === "object" ? raw : {};
     return {
+      confirmedNodes: Array.isArray(source.confirmedNodes) ? source.confirmedNodes : [],
       nodes: Array.isArray(source.nodes) ? source.nodes.filter((node) => node && typeof node === "object") : [],
       edges: Array.isArray(source.edges) ? source.edges.filter((edge) => edge && typeof edge === "object") : [],
       trees: Array.isArray(source.trees) ? source.trees : []
@@ -2351,6 +2380,7 @@
         typeof forest.selectedNodeId === "string" && forest.selectedNodeId ? forest.selectedNodeId : null,
       selectedNodeAt: typeof forest.selectedNodeAt === "string" ? forest.selectedNodeAt : null,
       selectedTutorial: globalThis.KHTProductRules.tutorialSnapshot(forest.selectedTutorial),
+      ...(forest.plan ? { plan: globalThis.KHTProductRules.normalizePlan(forest.plan) } : {}),
       lightups: Array.isArray(forest.lightups) ? forest.lightups.map(normalizeLightUp).filter(Boolean) : []
     };
   }

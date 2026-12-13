@@ -843,7 +843,18 @@
     author.textContent = item.authorName;
     const body = document.createElement("p");
     body.textContent = item.text;
+    if (item.nodeTitle) {
+      const heading = document.createElement("h3");
+      heading.textContent = (item.lightUp ? "已自证 · " : "练习 · ") + item.nodeTitle;
+      row.append(heading);
+    }
     row.append(author, body);
+    if (item.verifyHint) {
+      const hint = document.createElement("p");
+      hint.className = "practice-hint";
+      hint.textContent = "自证参考 · " + item.verifyHint;
+      row.append(hint);
+    }
     const time = document.createElement("time");
     const date = new Date(item.createdAt);
     if (Number.isFinite(date.getTime())) {
@@ -876,18 +887,24 @@
     const target = document.createElement("a");
     target.href = node;
     target.textContent = "查看知识节点";
-    row.append(target);
+    const actions = document.createElement("div");
+    actions.className = "practice-links";
+    row.append(actions);
+    actions.append(target);
     if (item.lightUp) {
       const plan = document.createElement("a");
       plan.href = "./#plan/" + [item.treeId, item.nodeId].map(encodeURIComponent).join("/");
       plan.textContent = "我也想做到 · 安排接下来 15 分钟";
-      row.append(" · ", plan);
+      if (item.tutorialId && item.tutorialVersion) plan.href += "/tutorial/" + [item.tutorialId, item.tutorialVersion].map(encodeURIComponent).join("/");
+      plan.className = "practice-plan";
+      actions.append(plan);
     }
     if (item.tutorialId && item.tutorialVersion) {
       const source = document.createElement("a");
       source.href = node + "/tutorial/" + encodeURIComponent(item.tutorialId) + "/" + encodeURIComponent(item.tutorialVersion);
       source.textContent = item.tutorialArchived ? "查看所用教程版本（已归档）" : "查看所用教程版本";
-      row.append(" · ", source);
+      if (item.tutorialTitle) source.textContent = item.tutorialTitle + " · " + item.tutorialVersion.slice(0, 8) + (item.tutorialArchived ? "（已归档）" : "");
+      actions.append(source);
     } else if (item.tutorialUnavailable) {
       row.append(" · 原教程版本目前不可访问");
     }

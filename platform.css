@@ -725,3 +725,18 @@ input[type="text"], input[type="password"], input[type="number"], select, textar
   .section-heading span { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+
+.map-compact .tree-node.is-lit { background: transparent; box-shadow: none; }
+.map-compact .is-lit .node-title { color: #ffe1aa; font-weight: 600; }
+.practice-check { border-left: 3px solid #8eafd6; padding-left: 12px; line-height: 1.65; }
+#practice-method { width: 100%; min-width: 0; color: inherit; background: #142842; padding: 10px; border: 1px solid #516989; border-radius: 8px; font: inherit; }
+.sql-example { min-width: 0; margin: 14px 0; padding: 12px; border-radius: 10px; background: #0a192a; color: #a9d5fa; }
+.sql-example pre { margin: 10px 0 0; overflow: auto; line-height: 1.65; font-size: 13px; color: #e0ebfa; }
+.sql-example .tutorial-head { font-weight: 600; font-size: 12px; }
+.next-action ol { padding-inline-start: 22px; margin-bottom: 0; }
+.next-action li + li { margin-top: 6px; }
+
+.mysql-start { display: inline-block; margin-top: 12px; font-size: 14px; color: #f0d9a5; text-underline-offset: 4px; }
+.sql-example .tutorial-head { justify-content: space-between; }
+.detail-body, .detail-block, .record-item { min-width: 0; }
+@media (max-width: 600px) { .sql-example pre { white-space: pre-wrap; overflow-wrap: anywhere; } }

@@ -59,6 +59,25 @@ describe("the knowledge platform is a standalone dark page", () => {
       history.replaceState(null, "", location.pathname);
     }
   });
+  it("keeps the long-term MySQL goal and allocates a partial step across timer handoff", () => {
+    const plan = { treeId: "mysql", targetId: "mysql-report", remainingMs: 300000, tutorialId: "mysql-report-lab", tutorialVersion: "seed-1" };
+    const lightups = [{ id: "first", treeId: "mysql", nodeId: "mysql-select", status: "confirmed" }];
+    loadPlatform({ seedState: habitState({ forest: { activeTreeId: "mysql", lightups, plan } }) });
+    expect(nodeRow("mysql-select").classList.contains("is-lit")).toBe(true);
+    expect(document.querySelector("#next-action li").textContent).toContain("5 分钟（先做一部分）");
+    document.querySelector("#next-action li button").click();
+    expect(document.getElementById("practice-method").value).toBe("");
+    document.getElementById("practice-text").value = "先记录一下";
+    document.querySelector(".tutorial-toggle").click();
+    expect(document.querySelector(".sql-example code").textContent).toContain("LIMIT 2");
+    expect(document.getElementById("practice-text").value).toBe("先记录一下");
+    const assign = stubLocationAssign();
+    document.querySelector("[data-action=tutorial-use]").click();
+    expect(assign).toHaveBeenCalledWith(HABIT_ORIGIN + "/");
+    expect(getState().forest.plan).toEqual({ ...plan, stepId: "mysql-filter", minutes: 5 });
+    expect(getState().forest.selectedTutorial.id).toBe("mysql-filter-lab");
+  });
+
   it("opens a historical record's linked node without changing the selected practice target", () => {
     history.replaceState(null, "", "#node/k9-math/linear-equation");
     try {

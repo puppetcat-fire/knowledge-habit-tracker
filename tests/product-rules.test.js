@@ -73,3 +73,16 @@ it("allocates the next 15 minutes to outstanding prerequisites then the target",
   expect(steps([{ treeId: "study", nodeId: "b", status: "confirmed" }])).toEqual([]);
   expect(planPractice({ ...tree, edges: [...tree.edges, { from: "b", to: "a", type: "prereq" }] }, "b", [])).toBeNull();
 });
+
+it("keeps the source version while allocating only the remaining minutes to unfinished steps", () => {
+  const { normalizePlan, planRoute } = require("../product-rules");
+  const tree = require("../seed-trees/mysql.json");
+  const plan = planRoute("#plan/mysql/mysql-report/tutorial/mysql-report-lab/seed-1");
+  expect(plan).toMatchObject({ targetId: "mysql-report", remainingMs: 900000, tutorialId: "mysql-report-lab", tutorialVersion: "seed-1" });
+  expect(planRoute("#plan/mysql/%xx")).toBeNull();
+  expect(normalizePlan({ ...plan, remainingMs: -10 }).remainingMs).toBe(0);
+  const history = [{ treeId: "mysql", nodeId: "mysql-select", status: "confirmed" }];
+  const steps = planPractice(tree, plan.targetId, history, 12);
+  expect(steps.map(({ node, minutes }) => [node.id, minutes])).toEqual([["mysql-filter", 10], ["mysql-group", 2]]);
+  expect(steps[1].partial).toBe(true);
+});

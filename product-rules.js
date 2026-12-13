@@ -36,6 +36,31 @@
     return node ? { treeId: tree.tree.id, nodeId: node.id, title: node.title || node.id, goal: node.goal || "", verifyHint: node.verifyHint || "", estMinutes: node.estMinutes || 10, reason } : null;
   }
 
+  function normalizePlan(value) {
+    const valid = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+    if (!value || !valid(value.treeId) || !valid(value.targetId)) return null;
+    const plan = { treeId: value.treeId, targetId: value.targetId,
+      remainingMs: Number.isFinite(value.remainingMs) ? Math.max(0, Math.min(value.remainingMs, 900000)) : 900000 };
+    if (valid(value.tutorialId) && valid(value.tutorialVersion)) {
+      plan.tutorialId = value.tutorialId;
+      plan.tutorialVersion = value.tutorialVersion;
+    }
+    if (valid(value.stepId) && Number.isInteger(value.minutes) && value.minutes > 0 && value.minutes <= 15) {
+      plan.stepId = value.stepId;
+      plan.minutes = value.minutes;
+    }
+    return plan;
+  }
+
+  function planRoute(hash) {
+    const match = /^#plan\/([^/]+)\/([^/]+)(?:\/tutorial\/([^/]+)\/([^/]+))?$/.exec(hash);
+    if (!match) return null;
+    try {
+      const [, treeId, targetId, tutorialId, tutorialVersion] = match.map((part) => part && decodeURIComponent(part));
+      return normalizePlan({ treeId, targetId, tutorialId, tutorialVersion });
+    } catch { return null; }
+  }
+
   function planPractice(tree, targetId, lightups, minutes = 15) {
     const nodes = new Map(tree.nodes.map((node) => [node.id, node]));
     const completed = new Set(lightups.filter((item) => item.treeId === tree.tree.id && item.status === "confirmed").map((item) => item.nodeId));
@@ -165,7 +190,7 @@
     };
   }
 
-  const rules = { normalizeSharedState, hasUnfinishedTimer, recommendNextAction, planPractice, habitMilestone, tutorialSnapshot };
+  const rules = { normalizePlan, planRoute, normalizeSharedState, hasUnfinishedTimer, recommendNextAction, planPractice, habitMilestone, tutorialSnapshot };
   root.KHTProductRules = rules;
   if (typeof module !== "undefined" && module.exports) module.exports = rules;
 })(globalThis);

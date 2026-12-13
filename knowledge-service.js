@@ -1,4 +1,4 @@
-const fs = require("node:fs");
+const seed = require("./seed-catalog");
 const path = require("node:path");
 const nodeCrypto = require("node:crypto");
 
@@ -52,17 +52,14 @@ function installKnowledgeService(app, config, hooks) {
   const demandsFile = path.join(config.dataDir, KNOWLEDGE_DEMANDS_FILE);
   const answersFile = path.join(config.dataDir, "knowledge-demand-answers.json");
   const demandBookmarksFile = path.join(config.dataDir, DEMAND_BOOKMARKS_FILE);
-  const seed = JSON.parse(fs.readFileSync(path.join(__dirname, "seed-trees", "k9-math.json"), "utf8"));
   const read = () => {
     const data = readJsonFile(file, []);
     if (!Array.isArray(data)) throw new Error("方法数据格式损坏，保留原文件并停止写入。");
     return data;
   };
   function nodeFor(treeId, nodeId, user) {
-    if (treeId === seed.tree.id) {
-      const node = seed.nodes.find((item) => item.id === nodeId);
-      if (node) return node;
-    }
+    const seeded = seed.nodeFor(treeId, nodeId);
+    if (seeded) return seeded;
     const custom = readCustomNodes(config);
     const tree = custom.trees.find((item) => item.id === treeId);
     if (tree && tree.visibility === "private" && (!user.id || tree.ownerId !== user.id)) return null;
@@ -110,7 +107,7 @@ function installKnowledgeService(app, config, hooks) {
     const terms = q.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean);
     const candidates = read().filter((item) => item.visibility === "public" && !item.archived)
       .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt) || left.id.localeCompare(right.id))
-      .concat(seed.tutorials.map((item) => ({ ...item, treeId: seed.tree.id, authorName: "种子方法", version: item.version || "seed-1" })));
+      .concat(seed.tutorials.map((item) => ({ ...item, authorName: "种子方法", version: item.version || "seed-1" })));
     // Count each participant once per public tutorial version. Withdrawal removes their contribution.
     const participants = new Map();
     for (const record of readRecords(config)) {
@@ -180,7 +177,7 @@ function installKnowledgeService(app, config, hooks) {
 
   function tutorialVersion(id, hash, user, tutorials) {
     const seeded = seed.tutorials.find((item) => item.id === id && (item.version || "seed-1") === hash);
-    if (seeded) return { ...seeded, treeId: seed.tree.id, authorName: "种子方法" };
+    if (seeded) return { ...seeded, authorName: "种子方法" };
     const tutorial = (tutorials ?? read()).find((item) => item.id === id && accessible(item, user));
     const version = tutorial && tutorial.versions.find((item) => item.version === hash && (tutorial.authorId === user.id || item.visibility === "public"));
     return version && { ...version, id: tutorial.id, treeId: tutorial.treeId, nodeId: tutorial.nodeId, authorName: tutorial.authorName,

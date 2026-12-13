@@ -166,6 +166,15 @@
 
   function bindEvents() {
     elements.platformRoot.addEventListener("click", handlePlatformActions);
+    if (typeof ResizeObserver === "function") {
+      let width = elements.platformFeed.clientWidth;
+      new ResizeObserver(() => {
+        const next = elements.platformFeed.clientWidth;
+        if (width === next || !next) return;
+        width = next;
+        if (!mapZoom) renderPlatformFeed();
+      }).observe(elements.platformFeed);
+    }
     elements.platformDetailBack.addEventListener("click", () => {
       closePlatformDetail();
       elements.platformFeed.querySelector('[data-action="map-fit"]')?.focus();
@@ -189,6 +198,17 @@
     }
     const action = button.dataset.action;
     if (action === "tree-create" || action === "platform-create-open") button.closest(".workspace-tools")?.removeAttribute("open");
+    if (action === "copy-sql") {
+      const code = button.closest(".sql-example").querySelector("code");
+      void copySql(button, code);
+      return;
+    }
+    if (action === "back-to-plan") {
+      closePlatformDetail();
+      document.getElementById("next-action").scrollIntoView?.({ block: "center" });
+      return;
+    }
+    if (action === "plan-end") { void leavePlan(); return; }
     if (action === "map-zoom") {
       mapZoom = Math.max(0.25, Math.min(1.6, (mapZoom || 0.65) + Number(button.dataset.step)));
       renderPlatformFeed();
@@ -206,6 +226,10 @@
       toggleTutorial(button.dataset.tutorialId);
     } else if (action === "platform-view") {
       openPlatformDetail(button.dataset.treeId, button.dataset.nodeId);
+      const plan = currentPlan();
+      if (plan?.tutorialId && plan.targetId === button.dataset.nodeId && plan.treeId === button.dataset.treeId) {
+        void loadLinkedTutorial(plan.treeId, plan.targetId, plan.tutorialId, plan.tutorialVersion);
+      }
     } else if (action === "platform-do") {
       void aimAndGo(button.dataset.treeId, button.dataset.nodeId);
     } else if (action === "platform-submit") {
@@ -261,30 +285,76 @@
     treeSelect.innerHTML = mergedTrees.map((tree) => `<option value="${escapeAttribute(tree.tree.id)}">${escapeHtml(tree.tree.name || tree.tree.id)}</option>`).join("");
     const activeTree = getActiveTree();
     if (activeTree) treeSelect.value = activeTree.tree.id;
-    const visibleRecords = LOCAL_ONLY ? localPracticeRecords : platformRecords;
-    const methodIds = new Set(mergedTrees.flatMap((tree) => tree.tutorials || []).concat(userTutorials).map((method) => method.id));
-    document.getElementById("atlas-stats").innerHTML = `<div><strong>${nodeIndex.size}</strong><span>知识目标</span></div><div><strong>${visibleRecords.length + state.forest.lightups.filter((item) => !visibleRecords.some((record) => record.eventId && record.eventId === item.eventId && (LOCAL_ONLY || record.authorId === currentUser.id))).length}</strong><span>可见实践</span></div><div><strong>${methodIds.size}</strong><span>可用方法</span></div>`;
+    const visibleRecords = (LOCAL_ONLY ? localPracticeRecords : platformRecords).filter((item) => item.treeId === activeTree?.tree.id);
+    const activeNodes = activeTree?.nodes || [];
+    const methods = activeNodes.reduce((total, node) => total + getTutorialsForNode(activeTree.tree.id, node.id).length, 0);
+    const events = new Set(visibleRecords.filter((record) => LOCAL_ONLY || record.authorId === currentUser.id).map((item) => item.eventId).filter(Boolean));
+    const ownRecords = state.forest.lightups.filter((item) => item.treeId === activeTree?.tree.id && !events.has(item.eventId));
+    document.getElementById("atlas-stats").innerHTML = `<div><strong>${activeNodes.length}</strong><span>本树目标</span></div><div><strong>${visibleRecords.length + ownRecords.length}</strong><span>可见实践</span></div><div><strong>${methods}</strong><span>可用方法</span></div>`;
     renderNextAction();
     renderPlatformFeed();
     if (recordsOnly) renderDetailRecords();
     else renderPlatformDetail();
   }
 
+  function myPractice() {
+    const loaded = (LOCAL_ONLY ? localPracticeRecords : platformRecords)
+      .filter((record) => record.lightUp && (LOCAL_ONLY || record.authorId === currentUser.id))
+      .map((record) => ({ treeId: record.treeId, nodeId: record.nodeId, status: "confirmed", confirmedAt: record.createdAt }));
+    if (LOCAL_ONLY || platformRecordsLoad?.status === "ready" && platformRecordsLoad.treeId === getActiveTree()?.tree.id) return loaded;
+    // The account summary is available before the full list with public practices arrives.
+    return loaded.concat((overlay.confirmedNodes || []).map((item) => ({ ...item, status: "confirmed" })));
+  }
+
+  function currentPlan() {
+    const route = globalThis.KHTProductRules.planRoute(window.location.hash);
+    const saved = state.forest.plan;
+    if (route) return route;
+    return saved && saved.treeId === getActiveTree()?.tree.id ? saved : null;
+  }
+
+  function planSteps(plan) {
+    return globalThis.KHTProductRules.planPractice(getActiveTree(), plan.targetId,
+      state.forest.lightups.concat(myPractice()), Math.ceil(plan.remainingMs / 60000));
+  }
+
+  async function leavePlan() {
+    if (state.forest.plan && !LOCAL_ONLY) {
+      const sync = stateSync;
+      const plan = state.forest.plan;
+      const ok = await sync.update((raw) => {
+        if (JSON.stringify(globalThis.KHTProductRules.normalizePlan(raw?.forest?.plan)) !== JSON.stringify(plan))
+          throw new Error("计划已在其他页面更新，请刷新后再试。");
+        raw.forest.plan = null;
+        return raw;
+      });
+      if (!ok || sync !== stateSync) return;
+    }
+    state.forest.plan = null;
+    if (LOCAL_ONLY) saveLocal();
+    if (window.location.hash.startsWith("#plan/")) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    renderNextAction();
+  }
+
   function renderNextAction() {
     const container = document.getElementById("next-action");
-    const practice = (LOCAL_ONLY ? localPracticeRecords : platformRecords).filter((record) => record.lightUp && (LOCAL_ONLY || record.authorId === currentUser.id)).map((record) => ({ treeId: record.treeId, nodeId: record.nodeId, status: "confirmed", confirmedAt: record.createdAt }));
-    const planRoute = /^#plan\/([^/]+)\/([^/]+)$/.exec(window.location.hash);
-    if (planRoute) {
-      let treeId, nodeId;
-      try { treeId = decodeURIComponent(planRoute[1]); nodeId = decodeURIComponent(planRoute[2]); } catch { return; }
-      const tree = getActiveTree();
-      const target = tree?.tree.id === treeId && getNodeById(treeId, nodeId);
+    const practice = myPractice();
+    const plan = currentPlan();
+    if (plan) {
+      const { treeId, targetId: nodeId, tutorialId, tutorialVersion } = plan;
+      const target = getActiveTree()?.tree.id === treeId && getNodeById(treeId, nodeId);
       container.classList.remove("hidden");
-      if (!target) { container.textContent = "当前无法查看这个实践目标。"; return; }
-      const steps = globalThis.KHTProductRules.planPractice(tree, nodeId, state.forest.lightups.concat(practice));
-      container.innerHTML = `<div><strong>接下来 15 分钟 · ${escapeHtml(nodeTitle(target))}</strong>
-        ${steps?.length ? `<ol>${steps.map(({ node, minutes, partial }) => `<li><button class="ghost-button" type="button" data-action="platform-view" data-tree-id="${escapeAttribute(treeId)}" data-node-id="${escapeAttribute(node.id)}">${escapeHtml(nodeTitle(node))}</button> · ${minutes} 分钟${partial ? "（先做一部分）" : ""}</li>`).join("")}</ol>` :
-          `<p>${steps ? "你已经点亮过这个目标。" : "前置关系暂时无法排出顺序。"} <button type="button" class="ghost-button" data-action="platform-view" data-tree-id="${escapeAttribute(treeId)}" data-node-id="${escapeAttribute(nodeId)}">查看目标</button></p>`}</div>`;
+      const exit = '<button class="ghost-button" type="button" data-action="plan-end">结束计划</button>';
+      if (!target) { container.innerHTML = "当前无法查看这个实践目标。" + exit; return; }
+      const steps = planSteps(plan);
+      const minutesLeft = Math.ceil(plan.remainingMs / 60000);
+      const goal = `<button class="ghost-button" type="button" data-action="platform-view" data-tree-id="${treeId}" data-node-id="${nodeId}">${tutorialId ? "查看原教程版本" : "查看目标"}</button>`;
+      const done = state.forest.lightups.concat(practice).some((item) => item.status === "confirmed" && item.treeId === treeId && item.nodeId === nodeId);
+      const status = done ? "你已经点亮过这个目标。" : !minutesLeft ? "本轮已结束，仍可继续练习。" : "前置关系暂时无法排出顺序。";
+      container.innerHTML = `<div><strong>${done ? "目标已点亮" : minutesLeft ? "接下来 " + minutesLeft + " 分钟" : "本轮小结"} · ${escapeHtml(nodeTitle(target))}</strong>
+        ${steps?.length ? `<ol>${steps.map(({ node, minutes, partial }) => `<li><button class="ghost-button" type="button" data-action="platform-view" data-tree-id="${treeId}" data-node-id="${escapeAttribute(node.id)}">${escapeHtml(nodeTitle(node))}</button> · ${minutes} 分钟${partial ? "（先做一部分）" : ""}</li>`).join("")}</ol>` :
+          `<p>${status}</p>`}</div>
+        <div class="next-action-buttons">${goal}${!minutesLeft && !done ? `<a class="platform-link" href="#plan/${treeId}/${nodeId}${tutorialId ? "/tutorial/" + tutorialId + "/" + tutorialVersion : ""}">再安排 15 分钟</a>` : ""}${exit}</div>`;
       return;
     }
     const suggestion = globalThis.KHTProductRules.recommendNextAction(getActiveTree(), { ...state.forest, lightups: state.forest.lightups.concat(practice) });
@@ -505,10 +575,26 @@
     `;
   }
 
+  function publicParticipants(records) {
+    return new Set(records.filter((item) => item.lightUp && item.visibility !== "private" && item.authorId)
+      .map((item) => item.authorId)).size;
+  }
+
+  function nodeProgress(treeId, nodeId, records) {
+    const lit = records.some((item) => item.status === "confirmed" || (item.lightUp && (LOCAL_ONLY || item.authorId === currentUser.id))) ||
+      (!LOCAL_ONLY && (platformRecordsLoad?.treeId !== treeId || platformRecordsLoad.status !== "ready") &&
+        overlay.confirmedNodes?.some((item) => item.treeId === treeId && item.nodeId === nodeId));
+    const people = publicParticipants(records);
+    const community = people ? people + " 人公开点亮" : "";
+    const methodCount = getTutorialsForNode(treeId, nodeId).length;
+    const summary = [lit ? "我已点亮" : "我尚未点亮", community, records.length + " 次实践", methodCount + " 个方法"].filter(Boolean).join("，");
+    return { lit, community, methodCount, summary };
+  }
+
   function renderTreeNode(treeId, node, pos) {
-    const count = recordsForNode(treeId, node.id).length;
-    const lit = state.forest.lightups.some((item) => item.treeId === treeId && item.nodeId === node.id && item.status === "confirmed") || recordsForNode(treeId, node.id).some((item) => item.lightUp);
-    const methodCount = getTutorialsForNode(treeId, node.id).length;
+    const records = recordsForNode(treeId, node.id);
+    const count = records.length;
+    const { lit, community, methodCount, summary } = nodeProgress(treeId, node.id, records);
     return `
       <button
         class="tree-node node-row${lit ? " is-lit" : ""}${count ? " has-practice" : ""}"
@@ -517,12 +603,12 @@
         data-action="platform-view"
         data-tree-id="${escapeAttribute(treeId)}"
         data-node-id="${escapeAttribute(node.id)}"
-        aria-label="${escapeAttribute(nodeTitle(node))}，${lit ? "已点亮" : "尚未点亮"}，${count} 次实践，${methodCount} 个方法"
+        aria-label="${escapeAttribute(nodeTitle(node))}，${summary}"
         title="${escapeAttribute(node.goal || nodeTitle(node))}"
       >
-        <span class="node-orbit" aria-hidden="true"></span><span class="node-kicker">${lit ? "已点亮" : node.visibility === "private" ? "私人目标" : "知识结点"}</span>
+        <span class="node-orbit" aria-hidden="true"></span><span class="node-kicker">${lit ? "我已点亮" : node.visibility === "private" ? "私人目标" : "我尚未点亮"}</span>
         <span class="node-title">${escapeHtml(nodeTitle(node))}</span>
-        <span class="node-count">${count} 次打卡 · ${methodCount} 个方法</span>
+        <span class="node-count">${community || count + " 次打卡"} · ${methodCount} 个方法</span>
       </button>
     `;
   }
@@ -566,6 +652,9 @@
         ${ownershipHtml}
         ${editButtonHtml}
         <div class="detail-meta">${escapeHtml(node.goal || "暂无目标说明")}</div>
+        ${node.verifyHint ? `<p class="practice-check"><strong>如何自证</strong> ${escapeHtml(node.verifyHint)}</p>` : ""}
+        ${currentPlan() ? '<button class="ghost-button" data-action="back-to-plan" type="button">返回当前计划</button>' : ""}
+        <a class="platform-link" href="#plan/${encodeURIComponent(treeId)}/${encodeURIComponent(nodeId)}">按我的进度安排 15 分钟</a>
       `;
     elements.platformDetailBody.innerHTML = `
       ${headerHtml}
@@ -573,11 +662,21 @@
         linkedTutorial.treeId === treeId && linkedTutorial.nodeId === nodeId
         ? `<section class="detail-block" id="linked-tutorial" aria-label="链接指向的教程版本">${renderLinkedTutorial()}</section>` : ""}
       <div class="detail-block">
-        <div class="detail-label">打卡记录</div>
+        <div class="tutorial-head"><div class="detail-label">练习方法</div><button class="ghost-button" type="button" data-action="tutorial-create">贡献方法</button></div>
+        ${tutorialEditor ? renderTutorialEditor() : ""}
+        ${tutorialHtml}
+        ${LOCAL_ONLY ? "" : `<a class="ghost-button" href="product.html?view=demands&amp;tree=${encodeURIComponent(treeId)}&amp;node=${encodeURIComponent(nodeId)}">查看或记录节点需求</a>`}
+      </div>
+      <div class="detail-block">
+        <div class="detail-label">打卡记录</div><p class="detail-meta" id="node-progress"></p>
         ${!LOCAL_ONLY && canSharePractice({ treeId, nodeId }) ? `<a class="ghost-button" href="product.html?view=practice&amp;treeId=${encodeURIComponent(treeId)}&amp;nodeId=${encodeURIComponent(nodeId)}">搜索这个节点的公开实践</a>` : ""}
         <div class="record-list" id="detail-practice-records"></div>
       </div>
       <div class="detail-block">
+        <label class="field">
+          <span>这次用的方法（可选）</span>
+          <select id="practice-method"><option value="">不引用教程</option></select>
+        </label>
         <label class="field">
           <span>记一次</span>
           <textarea id="practice-text" rows="3" maxlength="400" placeholder="写下这一次实际做了什么"></textarea>
@@ -592,12 +691,6 @@
         <div id="practice-status" class="report hidden"></div>
         <button class="primary" type="button" data-action="platform-submit">记一次</button>
       </div>
-      <div class="detail-block">
-        <div class="tutorial-head"><div class="detail-label">方法（默认折叠）</div><button class="ghost-button" type="button" data-action="tutorial-create">贡献方法</button></div>
-        ${tutorialEditor ? renderTutorialEditor() : ""}
-        ${tutorialHtml}
-        ${LOCAL_ONLY ? "" : `<a class="ghost-button" href="product.html?view=demands&amp;tree=${encodeURIComponent(treeId)}&amp;node=${encodeURIComponent(nodeId)}">查看或记录节点需求</a>`}
-      </div>
       <button
         class="primary"
         type="button"
@@ -606,7 +699,21 @@
         data-node-id="${escapeAttribute(nodeId)}"
       >去做</button>
     `;
+    tutorials.forEach(addPracticeOption);
+    if (linkedTutorial?.tutorial && linkedTutorial.treeId === treeId && linkedTutorial.nodeId === nodeId) addPracticeOption(linkedTutorial.tutorial);
     renderDetailRecords();
+  }
+
+  function addPracticeOption(tutorial) {
+    const select = document.getElementById("practice-method");
+    if (!select) return;
+    const version = tutorial.version || "seed-1";
+    const key = tutorial.id + "/" + version;
+    if (Array.from(select.options).some((option) => option.value === key)) return;
+    const restricted = tutorial.archived || tutorial.visibility === "private";
+    const option = new Option(tutorial.title + " · " + version.slice(0, 8) + (restricted ? "（私人保存）" : ""), key);
+    if (restricted) option.dataset.private = "true";
+    select.add(option);
   }
 
   function renderDetailRecords() {
@@ -614,6 +721,10 @@
     if (!list || !detailNode) return;
     const { treeId, nodeId } = detailNode;
     const records = recordsForNode(treeId, nodeId);
+    document.getElementById("node-progress").textContent = nodeProgress(treeId, nodeId, records).summary;
+    elements.platformDetailBody.querySelectorAll("[data-participants]").forEach((label) => {
+      label.textContent = participantText(records, label.dataset.participants, label.dataset.version);
+    });
     const load = platformRecordsLoad?.treeId === treeId ? platformRecordsLoad.status : null;
     const feedback = LOCAL_ONLY || load === "ready" ? ""
       : load === "error"
@@ -1049,7 +1160,7 @@
     if (!response.ok) throw new Error("知识树暂时无法读取，请重试。");
     const data = await readJsonResponse(response);
     if (!data || !Array.isArray(data.nodes) || !Array.isArray(data.edges)) throw new Error("知识树数据格式不正确，请恢复服务后重试。");
-    overlay = { nodes: data.nodes, edges: data.edges, trees: Array.isArray(data.trees) ? data.trees : [] };
+    overlay = { nodes: data.nodes, edges: data.edges, confirmedNodes: Array.isArray(data.confirmedNodes) ? data.confirmedNodes : [], trees: Array.isArray(data.trees) ? data.trees : [] };
   }
 
   function ownershipLabel(node) {
@@ -1200,11 +1311,30 @@
     return `<a class="ghost-button" href="product.html?${escapeAttribute(params.toString())}">查看使用这个版本的公开实践</a>`;
   }
 
+  async function copySql(button, code) {
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = "已复制";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      button.textContent = "已选中，请手动复制";
+    }
+  }
+
+  function methodBody(text) {
+    return (text || "").split(/```sql\n([\s\S]*?)\n```/g).map((part, index) => index % 2
+      ? `<div class="sql-example"><div class="tutorial-head"><span>SQL</span><button class="ghost-button" data-action="copy-sql" type="button">复制 SQL</button></div><pre tabindex="0"><code>${escapeHtml(part)}</code></pre></div>`
+      : `<div class="record-text">${escapeHtml(part.trim())}</div>`).join("");
+  }
+
   function renderLinkedTutorial() {
     const { tutorial, message, version } = linkedTutorial;
     if (!tutorial) return `<p role="status">${escapeHtml(message)}</p>`;
     return `<div class="detail-label">链接指向的教程版本 · ${escapeHtml(version.slice(0, 8))}</div>
-      <h3>${escapeHtml(tutorial.title)}</h3><div class="record-text">${escapeHtml(tutorial.method)}</div>
+      <h3>${escapeHtml(tutorial.title)}</h3>${methodBody(tutorial.method)}
       ${tutorial.startAction ? `<p class="detail-meta">前五分钟：${escapeHtml(tutorial.startAction)}</p>` : ""}
       ${renderTutorialResources(tutorial)}
       ${renderTutorialPracticeLink(tutorial, linkedTutorial)}
@@ -1212,15 +1342,22 @@
       <button class="ghost-button" type="button" data-action="linked-tutorial-use">${tutorial.archived ? "用这个版本做私人记录" : "用这个版本去做"}</button>`;
   }
 
+  function participantText(records, id, version) {
+    const count = publicParticipants(records.filter((item) => item.tutorialId === id && item.tutorialVersion === version));
+    return count ? " · " + count + " 人公开点亮此版本" : "";
+  }
+
   function renderTutorialCard(tutorial) {
     const expanded = expandedTutorialIds.has(tutorial.id);
+    const version = tutorial.version || "seed-1";
+    const participants = participantText(recordsForNode(detailNode.treeId, detailNode.nodeId), tutorial.id, version);
     const source = new URLSearchParams({ source: tutorial.title || tutorial.id, tutorial: tutorial.id });
     const filter = new URLSearchParams({ tutorial: tutorial.id });
     const wantLink = LOCAL_ONLY ? "" : `<div class="tutorial-head">
       <a class="platform-link" href="/wants/#${escapeAttribute(source.toString())}">记为我想要</a>
       <a class="platform-link" href="/demand-graph/?${escapeAttribute(filter.toString())}">查看相关需求</a>
     </div>`;
-    const method = expanded ? `<div class="record-text">${escapeHtml(tutorial.method || "")}</div>
+    const method = expanded ? `${methodBody(tutorial.method)}
       ${tutorial.startAction ? `<p class="detail-meta">前五分钟：${escapeHtml(tutorial.startAction)}</p>` : ""}
       ${renderTutorialResources(tutorial)}
       ${renderTutorialPracticeLink(tutorial, detailNode)}${wantLink}
@@ -1242,7 +1379,7 @@
             ${expanded ? "收起" : "展开"}
           </button>
         </div>
-        <div class="detail-meta">${escapeHtml(tutorial.authorName || "种子方法")}${tutorial.visibility === "private" ? " · 仅自己可见" : ""} · ${escapeHtml((tutorial.version || "seed-1").slice(0, 8))}</div>
+        <div class="detail-meta">${escapeHtml(tutorial.authorName || "种子方法")}${tutorial.visibility === "private" ? " · 仅自己可见" : ""} · ${escapeHtml(version.slice(0, 8))}<span data-participants="${escapeAttribute(tutorial.id)}" data-version="${escapeAttribute(version)}">${participants}</span></div>
         ${method}
       </article>
     `;
@@ -1264,9 +1401,9 @@
 
   function readNodeRoute() {
     if (!currentUser || !platformBooted || elements.platformRoot.classList.contains("hidden")) return;
-    const plan = /^#plan\/([^/]+)\/([^/]+)$/.exec(window.location.hash);
+    const plan = globalThis.KHTProductRules.planRoute(window.location.hash);
     if (plan) {
-      try { browsingTreeId = decodeURIComponent(plan[1]); } catch { return false; }
+      browsingTreeId = plan.treeId;
       closePlatformDetail();
       render();
       document.getElementById("next-action").scrollIntoView?.({ block: "center" });
@@ -1304,6 +1441,7 @@
     if (linkedTutorial !== target || currentUser?.id !== owner || window.location.hash !== hash) return;
     const section = document.getElementById("linked-tutorial");
     if (section) section.innerHTML = renderLinkedTutorial();
+    if (target.tutorial) addPracticeOption(target.tutorial);
   }
 
   async function fetchLinkedTutorial({ treeId, nodeId, id, version }) {
@@ -1383,6 +1521,7 @@
     detailEditing = false;
     linkedTutorial = null;
     detailNode = { treeId, nodeId };
+    elements.platformDetail.scrollTop = 0;
     renderPlatformDetail();
     elements.platformDetail.classList.remove("hidden");
     if (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 800px)").matches) {
@@ -1516,6 +1655,14 @@
     const imageInput = document.getElementById("practice-image");
     const publicInput = document.getElementById("practice-public");
     const lightInput = document.getElementById("practice-lightup");
+    const method = document.getElementById("practice-method");
+    const selected = method.value;
+    const [tutorialId, tutorialVersion] = selected.split("/");
+    const reference = selected ? { tutorialId, tutorialVersion } : {};
+    if (publicInput.checked && method.selectedOptions[0]?.dataset.private) {
+      setPracticeStatus("这个教程版本仅支持私人保存，请取消公开分享。");
+      return;
+    }
     const draft = textInput.value;
     const files = Array.from(imageInput.files || []);
     const text = draft.trim();
@@ -1530,13 +1677,14 @@
     const finish = () => {
       if (!current()) return;
       const currentFiles = Array.from(imageInput.files || []);
-      const unchanged = textInput.value === draft && publicInput.checked === (visibility === "public") &&
+      const unchanged = method.value === selected && textInput.value === draft && publicInput.checked === (visibility === "public") &&
         lightInput.checked === lightUp && currentFiles.length === files.length && currentFiles.every((file, i) => file === files[i]);
       if (unchanged) {
         textInput.value = "";
         imageInput.value = "";
         publicInput.checked = false;
         lightInput.checked = false;
+        method.value = "";
       }
       practiceRequests.delete(textInput);
       render(true);
@@ -1555,7 +1703,8 @@
         createdAt: new Date().toISOString(),
         text,
         images: images.map((image) => ({ ...image, id: crypto.randomUUID().replace(/-/g, "") })),
-        eventId: null, visibility, lightUp
+        eventId: null, visibility, lightUp, ...reference,
+        tutorialSnapshot: selected ? globalThis.KHTProductRules.tutorialSnapshot(await fetchLinkedTutorial({ treeId, nodeId, id: tutorialId, version: tutorialVersion })) : null
       };
       const next = [record, ...localPracticeRecords];
       try { localStorage.setItem("knowledge-habit-practice-records", JSON.stringify(next)); }
@@ -1571,7 +1720,7 @@
       const images = await collectPracticeImages(imageInput);
       if (!current()) return;
       if (!text && !images.length) { setPracticeStatus("写点文字或选一张图片。"); return; }
-      const payload = { treeId, nodeId, text, images, visibility, lightUp };
+      const payload = { treeId, nodeId, text, images, visibility, lightUp, ...reference };
       const fingerprint = JSON.stringify(payload);
       let request = practiceRequests.get(textInput);
       if (request?.fingerprint !== fingerprint) {
@@ -1699,7 +1848,7 @@
     }
     state.forest.lightups = state.forest.lightups.filter((item) => item !== record);
     if (LOCAL_ONLY) saveLocal();
-    renderNextAction();
+    render(true);
     renderPlatformDetail();
   }
 
@@ -1728,6 +1877,9 @@
   }
 
   function applyAim(treeId, nodeId, tutorial = null) {
+    const plan = currentPlan();
+    const step = plan && plan.treeId === treeId && planSteps(plan)?.find(({ node }) => node.id === nodeId);
+    state.forest.plan = step ? { ...plan, stepId: nodeId, minutes: step.minutes } : null;
     state.forest.selectedNodeId = nodeId;
     state.forest.selectedNodeAt = new Date().toISOString();
     state.forest.selectedTutorial = globalThis.KHTProductRules.tutorialSnapshot(tutorial);
@@ -1776,6 +1928,7 @@
         selectedNodeId: state.forest.selectedNodeId,
         selectedNodeAt: state.forest.selectedNodeAt,
         selectedTutorial: state.forest.selectedTutorial,
+        plan: state.forest.plan,
         activeTreeId: state.forest.activeTreeId
       };
       serverState.timer = { ...(serverState.timer || {}), predictedAction: state.timer.predictedAction };
@@ -1872,6 +2025,7 @@
         typeof forest.selectedNodeId === "string" && forest.selectedNodeId ? forest.selectedNodeId : null,
       selectedNodeAt: typeof forest.selectedNodeAt === "string" ? forest.selectedNodeAt : null,
       selectedTutorial: globalThis.KHTProductRules.tutorialSnapshot(forest.selectedTutorial),
+      ...(forest.plan ? { plan: globalThis.KHTProductRules.normalizePlan(forest.plan) } : {}),
       lightups: Array.isArray(forest.lightups) ? forest.lightups.map(normalizeLightUp).filter(Boolean) : []
     };
   }

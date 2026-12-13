@@ -30,6 +30,32 @@ describe("records", () => {
     return agent;
   }
 
+  it("keeps MySQL practice, public tutorial participation and personal progress separate", async () => {
+    const owner = await register("sql-writer");
+    const reader = await register("sql-reader");
+    const scope = { treeId: "mysql", nodeId: "mysql-select" };
+    const record = { ...scope, tutorialId: "mysql-select-lab", tutorialVersion: "seed-1", text: "30 分钟", lightUp: true };
+    await owner.post("/api/records").send({ ...record, treeId: TREE_ID }).expect(400);
+    await owner.post("/api/records").send({ ...record, nodeId: "mysql-join" }).expect(400);
+    await owner.post("/api/records").send({ ...record, tutorialVersion: "seed-2" }).expect(400);
+    const search = async () => (await reader.get("/api/tutorial-search").query({ q: "MySQL" }).expect(200)).body.items;
+    const methods = await search();
+    expect(methods).toHaveLength(9);
+    for (const method of methods) {
+      const { body } = await reader.get("/api/tutorials/" + method.id + "/versions/" + method.version).expect(200);
+      expect(body.tutorial).toMatchObject({ treeId: "mysql", nodeId: method.nodeId, method: expect.stringContaining("```sql") });
+    }
+    await owner.post("/api/records").send({ ...record, visibility: "private" }).expect(201);
+    expect((await search()).find((item) => item.id === record.tutorialId).lightupUsers).toBe(0);
+    for (const text of ["30", "21"]) await owner.post("/api/records").send({ ...record, text, visibility: "public" }).expect(201);
+    expect((await search())[0]).toMatchObject({ id: record.tutorialId, lightupUsers: 1 });
+    expect((await owner.get("/api/nodes").expect(200)).body.confirmedNodes).toEqual([scope]);
+    expect((await reader.get("/api/nodes").expect(200)).body.confirmedNodes).toEqual([]);
+    const visible = (await reader.get("/api/records").query({ scope: "public" }).expect(200)).body.records;
+    expect(visible).toHaveLength(2);
+    expect(visible[0]).toMatchObject({ nodeTitle: "第一条查询", tutorialTitle: expect.stringContaining("SELECT") });
+  });
+
   it("rejects publication from a stale light-up draft until the owner reviews the updated note", async () => {
     const owner = await register("draft-owner");
     const reader = await register("draft-reader");

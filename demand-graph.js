@@ -6,7 +6,7 @@ function createDemandGraph({ directory, readJsonFile, writeJsonFile, readWants, 
   const moderationFile = path.join(directory, "groups.json");
   const tutorials = seed.tutorials.map((tutorial) => ({
     id: tutorial.id,
-    treeId: seed.tree.id,
+    treeId: tutorial.treeId || seed.tree.id,
     nodeId: tutorial.nodeId,
     title: tutorial.title,
     version: tutorial.version,
