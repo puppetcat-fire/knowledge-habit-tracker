@@ -111,6 +111,14 @@ function installKnowledgeService(app, config, hooks) {
     const candidates = read().filter((item) => item.visibility === "public" && !item.archived)
       .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt) || left.id.localeCompare(right.id))
       .concat(seed.tutorials.map((item) => ({ ...item, treeId: seed.tree.id, authorName: "种子方法", version: item.version || "seed-1" })));
+    // Count each participant once per public tutorial version. Withdrawal removes their contribution.
+    const participants = new Map();
+    for (const record of readRecords(config)) {
+      if (!record.lightUp || record.visibility === "private" || !record.authorId || !record.tutorialId) continue;
+      const key = JSON.stringify([record.treeId, record.nodeId, record.tutorialId, record.tutorialVersion]);
+      if (!participants.has(key)) participants.set(key, new Set());
+      participants.get(key).add(record.authorId);
+    }
     const exactTitles = [];
     const matchingTitles = [];
     const otherMatches = [];
@@ -126,12 +134,13 @@ function installKnowledgeService(app, config, hooks) {
       if (!terms.every((term) => searchable.includes(term))) continue;
       const { id, treeId, nodeId, title, version, authorId: resultAuthorId, authorName, startAction } = item;
       const normalizedTitle = title.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
-      const result = { id, treeId, nodeId, title, version, authorId: resultAuthorId, authorName, startAction, nodeTitle: node.title };
+      const lightupUsers = participants.get(JSON.stringify([treeId, nodeId, id, version]))?.size || 0;
+      const result = { id, treeId, nodeId, title, version, lightupUsers, authorId: resultAuthorId, authorName, startAction, nodeTitle: node.title };
       if (phrase && normalizedTitle === phrase) exactTitles.push(result);
       else if (phrase && terms.every((term) => normalizedTitle.includes(term))) matchingTitles.push(result);
       else otherMatches.push(result);
     }
-    const matches = exactTitles.concat(matchingTitles, otherMatches);
+    const matches = [exactTitles, matchingTitles, otherMatches].flatMap((group) => group.sort((a, b) => b.lightupUsers - a.lightupUsers));
     const offset = (Number(page) - 1) * 20;
     return res.json({ ok: true, items: matches.slice(offset, offset + 20), hasNext: matches.length > offset + 20 });
   });

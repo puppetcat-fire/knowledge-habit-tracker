@@ -427,6 +427,20 @@ describe("knowledge contributions and privacy", () => {
     await alice.patch(`/api/tutorials/${tutorial.id}`).set("If-Match", tutorial.version).send({ visibility: "private" }).expect(200);
     expect((await search(bob, "独特系数校验")).body.items.map((item) => item.id)).toEqual([partial.id, bodyMatch.id]);
   });
+  it("ranks equally matching methods by distinct public lightups of the current version", async () => {
+    const create = async () => (await alice.post("/api/tutorials").send(content({ visibility: "public" })).expect(201)).body.tutorial;
+    const first = await create();
+    const second = await create();
+    const practice = (agent, tutorial, visibility) => agent.post("/api/records").send({
+      treeId: tutorial.treeId, nodeId: tutorial.nodeId, tutorialId: tutorial.id, tutorialVersion: tutorial.version,
+      text: "完成等式实践", lightUp: true, visibility
+    }).expect(201);
+    await practice(bob, first, "public");
+    await practice(bob, first, "public");
+    await practice(alice, second, "private");
+    const { body } = await bob.get("/api/tutorial-search").query({ q: first.title }).expect(200);
+    expect(body.items.map(({ id, lightupUsers }) => [id, lightupUsers])).toEqual([[first.id, 1], [second.id, 0]]);
+  });
   it("rejects unknown scope and executable or credential-bearing material links", async () => {
     expect((await alice.post("/api/tutorials").send(content({ treeId: "other" }))).status).toBe(404);
     for (const url of ["javascript:alert(1)", "https://secret:pass@example.com/", "not-a-url"]) {

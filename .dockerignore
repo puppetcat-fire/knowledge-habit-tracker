@@ -1,12 +1,16 @@
 node_modules
 data
 .git
+.needs
 .gitignore
 .npm-cache
 .env
 .env.*
 !.env.example
 prototypes
+!prototypes/community-review/integration/action-state.cjs
+!prototypes/community-review/integration/path-bookmark-schema.cjs
+!prototypes/community-review/integration/tutorial-bookmark-schema.cjs
 tests
 docs
 android-overlay

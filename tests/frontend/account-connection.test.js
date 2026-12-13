@@ -13,6 +13,57 @@ describe.each([["习惯页", "index.html", "app.js"], ["知识页", "platform.ht
     require(filePath);
   });
   afterEach(() => { globalThis.__KHT_LOCAL_ONLY__ = true; vi.restoreAllMocks(); });
+  if (script === "app.js") {
+    it("recovers an old timer log, habit and todo without restarting a finished event", async () => {
+      require("../../seed-trees/seed-trees.js");
+      require("../../product-rules.js");
+      require("../../state-sync.js");
+      const startedAt = "2026-12-13T08:00:00.000Z";
+      const habit = { id: "read", name: "阅读", recurringLog: "选一本书" };
+      const event = { id: "finished", title: "阅读", source: "timer", habitId: "read", startedAt,
+        createdAt: "2026-12-13T08:15:00.000Z", durationMs: 900000, singleLog: "终于读完了" };
+      const saved = { version: 3, habit, events: [event] };
+      const local = { version: 3, habit: { ...habit, recurringLog: "准备书签" },
+        timer: { sessionStartedAt: startedAt, elapsedMs: 10000, singleLog: "摘录第七页" },
+        events: [{ id: "todo", source: "quick-note", title: "还书", singleLog: "还书", todoDone: false }] };
+      const legacyKey = "knowledge-habit-pending:alice";
+      localStorage.setItem(legacyKey + ":broken", '{"state":"未写完');
+      localStorage.setItem(legacyKey, JSON.stringify({ state: local, revision: "earlier" }));
+      const json = (body) => ({ ok: true, json: async () => body });
+      let written;
+      window.fetch.mockImplementation(async (url, options) => {
+        if (url === "/api/register") return json({ ok: true, user: { id: "alice", name: "Alice" } });
+        if (url === "/api/nodes") return json({ nodes: [] });
+        if (url === "/api/state" && options.method === "PUT") {
+          written = JSON.parse(options.body);
+          return json({ ok: true, revision: "merged" });
+        }
+        return json({ ok: true, state: saved, revision: "newer" });
+      });
+      try {
+        document.getElementById("account-form").dispatchEvent(new Event("submit", { cancelable: true }));
+        const panel = document.getElementById("draft-recovery");
+        await vi.waitFor(() => expect(panel.hidden).toBe(false));
+        const download = vi.spyOn(window.KHTStateSync.prototype, "downloadDraft").mockImplementation(() => {});
+        Array.from(panel.querySelectorAll("button")).find((item) => item.textContent === "导出原始内容").click();
+        expect(download).toHaveBeenCalledWith('{"state":"未写完', expect.stringMatching(/\.txt$/));
+        for (const label of ["追加到已结束的事件", "取回这条待办", "追加到习惯重复日志"]) {
+          const button = Array.from(panel.querySelectorAll("button")).find((item) => item.textContent === label);
+          button.click();
+          expect(panel.textContent).not.toContain(label);
+        }
+        expect(await window.KHTBackupContext.flush()).toBe(true);
+        expect(written.events).toHaveLength(2);
+        expect(written.events[0].id).toBe("todo");
+        expect(written.events[1]).toMatchObject({ ...event, singleLog: "终于读完了\n摘录第七页" });
+        expect(written.habit.recurringLog).toBe("选一本书\n准备书签");
+        expect(written.timer.running).toBe(false);
+        expect(localStorage.getItem(legacyKey)).toContain("摘录第七页");
+      } finally {
+        window.dispatchEvent(new Event("pagehide"));
+      }
+    });
+  }
   it.skipIf(script !== "platform.js")("keeps the previous private node hidden while a new account loads its own graph", async () => {
     require("../../seed-trees/seed-trees.js");
     require("../../product-rules.js");

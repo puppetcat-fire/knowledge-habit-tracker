@@ -33,7 +33,9 @@ function renderOverlay() {
 
 function loadState() {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const key = window.location.protocol === "file:" ? STORAGE_KEY
+      : window.localStorage.getItem("kht:guest") === "1" ? "kht:guest-state" : "kht:overlay-timer";
+    const raw = window.localStorage.getItem(key);
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};

@@ -17,13 +17,13 @@
       <span id="save-status-message"></span>
       <button id="save-retry" type="button" hidden>重试保存</button>
       <button id="save-export" type="button" hidden>导出未保存记录</button>
-      <button id="save-reload" type="button" hidden>读取已保存版本</button>
+      <button id="save-reload" type="button" hidden>保留草稿，打开账号版本</button>
     </div>
     <section id="account-gate" class="account-gate" aria-label="账号">
       <div class="account-card">
         <p class="eyebrow">习惯与实践</p>
         <h1>点亮</h1>
-        <p class="account-lead">注册后进入习惯记录。这是 humansneeds.com 上的一个工具。</p>
+        <p class="account-lead">本机记录可直接使用游客模式。登录后，习惯与事件内容会同步保存到账户服务器。</p>
         <p class="account-back"><a href="/">← 回到 humansneeds.com</a></p>
         <p class="account-lead">把下一步变成行动，把做过的事留下来。一个账号连接习惯记录与知识平台。</p>
         <form id="account-form" class="form">
@@ -57,7 +57,7 @@
         </div>
         <div class="account-guest">
           <button id="account-guest" class="account-guest-button" type="button">先不登录，本地试用</button>
-          <p class="account-guest-hint">数据只留在这台设备的浏览器里，之后注册账号可以再同步。</p>
+          <p class="account-guest-hint">游客记录保存在这个浏览器里，可在复盘页导出备份。</p>
         </div>
         <div id="account-error" class="report hidden" role="alert"></div>
       </div>
@@ -76,23 +76,53 @@
         <div class="workspace-brand"><span class="brand-mark" aria-hidden="true"></span><div><strong>点亮</strong><span>习惯与实践</span></div></div>
         <button id="sidebar-toggle" class="icon-button" type="button" aria-expanded="true" aria-label="收起侧边栏">☰</button>
         <button id="sidebar-clock" class="sidebar-clock" type="button" aria-label="打开当前计时">00:00:00</button>
-        <button class="nav-button active" type="button" data-page-target="overview">账号首页</button>
-        <button class="nav-button" type="button" data-page-target="timer">专注计时</button>
-        <button class="nav-button" type="button" data-page-target="habit">习惯与事件</button>
+        <button class="nav-button" type="button" data-page-target="timer">首页 · 专注计时</button>
+        <button class="nav-button" type="button" data-page-target="habit">习惯</button>
+        <button class="nav-button" type="button" data-page-target="review">复盘</button>
         <a id="sidebar-platform-entry" class="nav-button" href="/platform/">知识平台</a>
         <a class="nav-button" href="/">站点首页</a>
-        <button class="nav-button" type="button" data-page-target="bug">反馈与安全</button>
+        <button class="nav-button" type="button" data-page-target="overview">我的账户</button>
+        <form id="todo-form" class="field">
+          <label for="todo-text">随手记待办</label>
+          <input id="todo-text" type="text" maxlength="400" required autocomplete="off">
+          <button id="timer-quick-save" class="secondary" type="submit">添加待办</button>
+        </form>
+        <div id="todo-list" class="sidebar-todos"></div>
       </nav>
 
       <main id="main-content" class="page-stack" tabindex="-1">
+        <details id="draft-recovery" hidden>
+          <summary></summary>
+          <div id="draft-list"></div>
+          <p id="draft-message" role="status"></p>
+        </details>
         <section class="page" data-page="timer">
           <div class="panel timer-panel">
             <div class="panel-header">
               <div>
                 <h2>我现在在做什么</h2>
-                <p id="timer-preparation-hint">直接开始，事件会根据你的记录自动预测。</p>
+                <p id="timer-preparation-hint">选一个习惯开始，或直接记录一次自由事件。</p>
               </div>
               <span id="habit-reminder" class="inline-badge hidden"></span>
+            </div>
+
+            <section id="habit-start" aria-label="选择本次习惯">
+              <div id="habit-recommendations" class="habit-picker-list"></div>
+              <button id="new-unnamed-habit" class="secondary" type="button">从未命名的新习惯开始</button>
+            </section>
+            <button id="habit-picker-toggle" class="icon-button" type="button" aria-expanded="false" aria-controls="habit-picker">搜索所有习惯</button>
+            <div id="habit-picker" class="picker hidden">
+              <div class="picker-header">
+                <div>
+                  <span class="picker-title">本次习惯</span>
+                  <span id="timer-habit-label" class="save-status">自由记录</span>
+                </div>
+              </div>
+              <label class="picker-search" for="habit-picker-search">
+                <span>搜索习惯</span>
+                <input id="habit-picker-search" type="text" maxlength="40" placeholder="输入关键词" />
+              </label>
+              <div id="habit-picker-list" class="habit-picker-list"></div>
             </div>
 
             <div class="current-action-wheel" aria-label="当前事件，上下滑动可调整">
@@ -112,9 +142,7 @@
                   autocomplete="off"
                   placeholder="直接输入当前正在做的事"
                 />
-                <button id="habit-picker-toggle" class="icon-button" type="button" aria-expanded="false">
-                  选择习惯
-                </button>
+
               </div>
             </div>
 
@@ -125,26 +153,13 @@
             <button id="timer-action-choices-close" class="icon-button" type="button">收起选择</button>
             </div>
 
+            <p id="guest-offline-status" class="meta-note" role="status"></p>
             <div class="timer-readout">
               <div id="timer-display" class="timer-display">00:00:00</div>
               <div class="timer-actions">
                 <button id="timer-start" class="primary" type="button">开始计时</button>
                 <button id="timer-finish" class="secondary" type="button">结束计时</button>
               </div>
-            </div>
-
-            <div id="habit-picker" class="picker hidden">
-              <div class="picker-header">
-                <div>
-                  <span class="picker-title">挂靠习惯</span>
-                  <span id="timer-habit-label" class="save-status">自由记录</span>
-                </div>
-              </div>
-              <label class="picker-search" for="habit-picker-search">
-                <span>搜索习惯</span>
-                <input id="habit-picker-search" type="text" maxlength="40" placeholder="输入关键词" />
-              </label>
-              <div id="habit-picker-list" class="habit-picker-list"></div>
             </div>
 
             <div id="node-aim-line" class="aim-line hidden">
@@ -178,10 +193,7 @@
                   maxlength="400"
                   placeholder="例如：卡住点、环境信息、临时决定、情绪状态"
                 ></textarea>
-                <div class="quick-note-actions">
-                  <span class="meta-note">支持 Ctrl/Cmd + Enter 直接提交。</span>
-                  <button id="timer-quick-save" class="secondary" type="button">随手记</button>
-                </div>
+
               </label>
             </div>
             </details>
@@ -244,7 +256,7 @@
             </a>
           </section>
           <section class="home-history panel" aria-label="最近实践">
-            <div class="panel-header"><div><h2>最近留下的记录</h2><p>时间与实践，从这里积累。</p></div><button class="nav-button" type="button" data-page-target="habit">查看全部记录</button></div>
+            <div class="panel-header"><div><h2>最近留下的记录</h2><p>时间与实践，从这里积累。</p></div><button class="nav-button" type="button" data-page-target="review">查看全部记录</button></div>
             <div id="home-recent-records"></div>
           </section>
         </section>
@@ -356,6 +368,10 @@
             <div id="battle-report" class="report hidden"></div>
           </div>
 
+          <div id="habit-library"></div>
+        </section>
+
+        <section class="page hidden" data-page="review">
           <div class="panel">
             <div class="panel-header">
               <div>
@@ -582,6 +598,11 @@
 
     </div>
 
+    <dialog id="completion-dialog" aria-labelledby="completion-title">
+      <h2 id="completion-title">本次事件与习惯概览</h2>
+      <div id="completion-body"></div>
+      <form method="dialog"><button type="submit" class="primary" autofocus>完成</button></form>
+    </dialog>
     <div id="modal-root" class="modal-root hidden" aria-hidden="true">
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <div class="modal-header">

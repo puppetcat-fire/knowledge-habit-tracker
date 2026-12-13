@@ -8,6 +8,7 @@ const CUSTOM_NODES_KEY = "knowledge-habit-custom-nodes";
 // customNodes：个人节点叠加层 { nodes, edges }；为 null 时不写入该键
 // withSeedBundle：false 时删除全局种子树，用于测试"树缺失"的退化路径
 function loadApp({ seedState = null, withSeedBundle = true, customNodes = null } = {}) {
+  window.dispatchEvent(new Event("pagehide"));
   const html = fs.readFileSync(path.join(__dirname, "../../index.html"), "utf-8");
   document.documentElement.innerHTML = html;
   localStorage.clear();
@@ -62,5 +63,7 @@ function loadApp({ seedState = null, withSeedBundle = true, customNodes = null }
 function getState() {
   return JSON.parse(localStorage.getItem(STORAGE_KEY));
 }
+
+afterEach(() => window.dispatchEvent(new Event("pagehide")));
 
 module.exports = { loadApp, getState, STORAGE_KEY };

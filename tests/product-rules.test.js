@@ -1,4 +1,4 @@
-const { recommendNextAction, habitMilestone } = require("../product-rules");
+const { recommendNextAction, habitMilestone, planPractice } = require("../product-rules");
 
 const tree = {
   tree: { id: "study" },
@@ -64,4 +64,12 @@ describe("four weeks with five completed practices", () => {
     expect(habitMilestone(habit, events, new Date("2026-08-28T13:00:00"))).toEqual({ achieved: true, counts: [5, 5, 5, 5] });
     expect(habitMilestone(habit, events, new Date("2026-08-31T00:00:00")).counts).toEqual([5, 5, 5, 0]);
   });
+});
+
+it("allocates the next 15 minutes to outstanding prerequisites then the target", () => {
+  const steps = (history) => planPractice(tree, "b", history).map(({ node, minutes, partial }) => [node.id, minutes, partial]);
+  expect(steps([])).toEqual([["a", 10, false], ["b", 5, true]]);
+  expect(steps([{ treeId: "study", nodeId: "a", status: "confirmed" }])).toEqual([["b", 15, false]]);
+  expect(steps([{ treeId: "study", nodeId: "b", status: "confirmed" }])).toEqual([]);
+  expect(planPractice({ ...tree, edges: [...tree.edges, { from: "b", to: "a", type: "prereq" }] }, "b", [])).toBeNull();
 });

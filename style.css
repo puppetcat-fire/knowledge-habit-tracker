@@ -41,6 +41,18 @@
 .save-status.save-problem { color: var(--danger); }
 .save-status button { font-size: inherit; padding: 4px 10px; }
 .save-status [hidden] { display: none; }
+#draft-recovery {
+  padding: 14px 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+#draft-recovery summary { cursor: pointer; font-weight: 600; }
+#draft-list article { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+#draft-list p { white-space: pre-wrap; }
+#draft-list button { margin: 6px 8px 0 0; }
+#draft-message:empty { display: none; }
 
 html {
   color-scheme: light;
@@ -1163,3 +1175,18 @@ textarea { line-height: 1.7; }
   .account-card { padding: 28px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+
+#habit-start { margin-block: 12px; }
+#habit-start .habit-picker-list { margin-bottom: 8px; }
+#habit-recommendations [aria-pressed="true"] { border-color: var(--primary); font-weight: 700; }
+#todo-form { margin-top: 12px; min-width: 0; }
+.sidebar-todos { display: grid; gap: 6px; max-height: 15rem; overflow: auto; }
+.sidebar-todos label { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.sidebar-todos input { width: auto; }
+#completion-dialog { width: min(32rem, 92vw); max-height: 85vh; padding: 24px; border: 1px solid var(--line); border-radius: 16px; color: var(--text); }
+#completion-dialog::backdrop { background: rgb(16 28 42 / 45%); }
+#completion-body { white-space: pre-line; overflow-wrap: anywhere; }
+#completion-dialog form { margin-top: 16px; }
+@media (min-width: 761px) {
+  .sidebar-compact #todo-form, .sidebar-compact .sidebar-todos { display: none; }
+}

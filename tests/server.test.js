@@ -41,6 +41,17 @@ describe("server", () => {
     expect(perler.text).toContain("拼豆");
   });
 
+  it("pins the guest offline shell to public habit assets and their served contents", async () => {
+    const worker = await request(app).get("/habit/offline-worker.js").expect(200);
+    const manifest = JSON.parse(worker.text.match(/^const assetIntegrity = (.*);/)[1]);
+    expect(Object.keys(manifest)).toEqual(expect.arrayContaining(["/habit/", "/habit/app.js", "/habit/runtime-config.js"]));
+    for (const [url, integrity] of Object.entries(manifest)) {
+      expect(url).toMatch(/^\/habit\//);
+      const file = await request(app).get(url).expect(200);
+      expect(integrity).toBe("sha256-" + require("node:crypto").createHash("sha256").update(file.text).digest("base64"));
+    }
+  });
+
   it("keeps wants private and supports idempotent creation, editing and deletion", async () => {
     const endpoint = "/api/state/wants";
     const page = await request(app).get("/wants/");

@@ -18,6 +18,7 @@
     version: STATE_VERSION,
     habit: null,
     habitHistory: [],
+    habitLibrary: [],
     events: [],
     timer: {
       elapsedMs: 0,
@@ -170,6 +171,7 @@
       elements.platformFeed.querySelector('[data-action="map-fit"]')?.focus();
     });
     document.getElementById("tree-select").addEventListener("change", (event) => {
+      if (window.location.hash.startsWith("#plan/")) window.history.replaceState(null, "", window.location.pathname + window.location.search);
       browsingTreeId = event.target.value;
       mapZoom = null;
       closePlatformDetail();
@@ -271,6 +273,20 @@
   function renderNextAction() {
     const container = document.getElementById("next-action");
     const practice = (LOCAL_ONLY ? localPracticeRecords : platformRecords).filter((record) => record.lightUp && (LOCAL_ONLY || record.authorId === currentUser.id)).map((record) => ({ treeId: record.treeId, nodeId: record.nodeId, status: "confirmed", confirmedAt: record.createdAt }));
+    const planRoute = /^#plan\/([^/]+)\/([^/]+)$/.exec(window.location.hash);
+    if (planRoute) {
+      let treeId, nodeId;
+      try { treeId = decodeURIComponent(planRoute[1]); nodeId = decodeURIComponent(planRoute[2]); } catch { return; }
+      const tree = getActiveTree();
+      const target = tree?.tree.id === treeId && getNodeById(treeId, nodeId);
+      container.classList.remove("hidden");
+      if (!target) { container.textContent = "当前无法查看这个实践目标。"; return; }
+      const steps = globalThis.KHTProductRules.planPractice(tree, nodeId, state.forest.lightups.concat(practice));
+      container.innerHTML = `<div><strong>接下来 15 分钟 · ${escapeHtml(nodeTitle(target))}</strong>
+        ${steps?.length ? `<ol>${steps.map(({ node, minutes, partial }) => `<li><button class="ghost-button" type="button" data-action="platform-view" data-tree-id="${escapeAttribute(treeId)}" data-node-id="${escapeAttribute(node.id)}">${escapeHtml(nodeTitle(node))}</button> · ${minutes} 分钟${partial ? "（先做一部分）" : ""}</li>`).join("")}</ol>` :
+          `<p>${steps ? "你已经点亮过这个目标。" : "前置关系暂时无法排出顺序。"} <button type="button" class="ghost-button" data-action="platform-view" data-tree-id="${escapeAttribute(treeId)}" data-node-id="${escapeAttribute(nodeId)}">查看目标</button></p>`}</div>`;
+      return;
+    }
     const suggestion = globalThis.KHTProductRules.recommendNextAction(getActiveTree(), { ...state.forest, lightups: state.forest.lightups.concat(practice) });
     container.classList.toggle("hidden", !suggestion);
     if (!suggestion) { container.innerHTML = ""; return; }
@@ -1248,6 +1264,14 @@
 
   function readNodeRoute() {
     if (!currentUser || !platformBooted || elements.platformRoot.classList.contains("hidden")) return;
+    const plan = /^#plan\/([^/]+)\/([^/]+)$/.exec(window.location.hash);
+    if (plan) {
+      try { browsingTreeId = decodeURIComponent(plan[1]); } catch { return false; }
+      closePlatformDetail();
+      render();
+      document.getElementById("next-action").scrollIntoView?.({ block: "center" });
+      return true;
+    }
     const match = /^#node\/([^/]+)\/([^/]+)(?:\/tutorial\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64}))?$/.exec(window.location.hash);
     if (!match) return;
     let treeId, nodeId;
@@ -1722,7 +1746,7 @@
     if (!treeId || !nodeId || handoffBusy) {
       return;
     }
-    if (state.timer.running) {
+    if (globalThis.KHTProductRules.hasUnfinishedTimer(state.timer)) {
       document.getElementById("save-status-message").textContent = "还有计时正在进行。请先结束这次，再选择下一个目标。";
       document.getElementById("save-status").classList.remove("hidden");
       return;
@@ -1744,7 +1768,7 @@
   async function syncAimToServer() {
     return stateSync.update((raw) => {
       const serverState = raw || cloneDefaultState();
-      if (serverState.timer && serverState.timer.running) {
+      if (globalThis.KHTProductRules.hasUnfinishedTimer(serverState.timer)) {
         throw new Error("你还有一次正在进行的计时，请先结束它，再开始这个节点。");
       }
       serverState.forest = {
@@ -1835,38 +1859,9 @@
   }
 
   function normalizeState(raw) {
-    const candidate = raw && typeof raw === "object" ? raw : {};
-    const timer = candidate.timer && typeof candidate.timer === "object" ? candidate.timer : {};
-    const settings = candidate.settings && typeof candidate.settings === "object" ? candidate.settings : {};
-    return {
-      version: STATE_VERSION,
-      habit: normalizeHabit(candidate.habit, true),
-      habitHistory: Array.isArray(candidate.habitHistory)
-        ? candidate.habitHistory.map((habit) => normalizeHabit(habit, false)).filter(Boolean)
-        : [],
-      events: Array.isArray(candidate.events) ? candidate.events.map(normalizeEvent).filter(Boolean) : [],
-      timer: {
-        elapsedMs: Number(timer.elapsedMs) > 0 ? Number(timer.elapsedMs) : 0,
-        running: Boolean(timer.running),
-        startedAt: typeof timer.startedAt === "string" ? timer.startedAt : null,
-        predictedAction: typeof timer.predictedAction === "string" ? timer.predictedAction : "",
-        singleLog: typeof timer.singleLog === "string" ? timer.singleLog : "",
-        practiceContext: timer.practiceContext && typeof timer.practiceContext === "object" ? timer.practiceContext : null,
-        selectedOption: ["p1", "p2", "p3", "custom"].includes(timer.selectedOption)
-          ? timer.selectedOption
-          : "custom",
-        selectedHabitId: typeof timer.selectedHabitId === "string" && timer.selectedHabitId ? timer.selectedHabitId : null,
-        selectedHabitName:
-          typeof timer.selectedHabitName === "string" && timer.selectedHabitName
-            ? timer.selectedHabitName
-            : CUSTOM_HABIT_NAME
-      },
-      settings: {
-        hubConnected: Boolean(settings.hubConnected),
-        lastBackupAt: typeof settings.lastBackupAt === "string" ? settings.lastBackupAt : null
-      },
-      forest: normalizeForest(candidate.forest)
-    };
+    return globalThis.KHTProductRules.normalizeSharedState(raw, {
+      version: STATE_VERSION, normalizeHabit, normalizeEvent, normalizeForest, freeHabitName: CUSTOM_HABIT_NAME
+    });
   }
 
   function normalizeForest(raw) {
@@ -1923,6 +1918,7 @@
       startDate: typeof rawHabit.startDate === "string" ? rawHabit.startDate : new Date().toISOString(),
       targetDays: clampNumber(rawHabit.targetDays, 21, 365, 60),
       active,
+      paused: !active && rawHabit.paused === true,
       recurringLog: typeof rawHabit.recurringLog === "string" ? rawHabit.recurringLog : "",
       completedAt: typeof rawHabit.completedAt === "string" ? rawHabit.completedAt : null,
       progressDays: Number(rawHabit.progressDays) > 0 ? Number(rawHabit.progressDays) : undefined
@@ -1946,8 +1942,11 @@
       tutorialSnapshot: globalThis.KHTProductRules.tutorialSnapshot(rawEvent.tutorialSnapshot),
       nodeSnapshot: rawEvent.nodeSnapshot && typeof rawEvent.nodeSnapshot === "object" ? rawEvent.nodeSnapshot : null,
       createdAt: typeof rawEvent.createdAt === "string" ? rawEvent.createdAt : new Date().toISOString(),
+      startedAt: typeof rawEvent.startedAt === "string" ? rawEvent.startedAt : null,
+      endedAt: typeof rawEvent.endedAt === "string" ? rawEvent.endedAt : null,
       lightUp: Boolean(rawEvent.lightUp),
       singleLog: typeof rawEvent.singleLog === "string" ? rawEvent.singleLog : "",
+      ...(typeof rawEvent.todoDone === "boolean" ? { todoDone: rawEvent.todoDone } : {}),
       source:
         rawEvent.source === "timer"
           ? "timer"
@@ -2065,6 +2064,9 @@
     tutorialEditor = null;
     stateSync = new window.KHTStateSync(currentUser.id);
     const nextState = await stateSync.load();
+    const draftReturn = document.getElementById("draft-return");
+    draftReturn.href = HABIT_ORIGIN + "/";
+    draftReturn.classList.toggle("hidden", !stateSync.conflicts?.length);
     state = nextState ? normalizeState(nextState) : cloneDefaultState();
     await loadUserTutorials();
     await loadOverlay();
@@ -2087,6 +2089,7 @@
   }
 
   function returnToGate() {
+    document.getElementById("draft-return").classList.add("hidden");
     window.dispatchEvent(new Event("KHTProfileLogout"));
     currentUser = null;
     clearPracticeInbox();
@@ -2238,6 +2241,10 @@
     setMode(sharedPageReturn() ? "login" : "register");
     resolveInitialSession();
   }
+
+  window.addEventListener("online", () => {
+    if (platformBooted && currentUser && stateSync?.pending && !stateSync.blocked) void stateSync.flush();
+  });
 
   window.addEventListener("hashchange", () => {
     if (readNodeRoute() && !LOCAL_ONLY) void loadPlatformRecords();

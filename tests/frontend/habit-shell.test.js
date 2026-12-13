@@ -3,10 +3,10 @@ const { loadApp } = require("./harness");
 const PLATFORM_PATH = "/platform/";
 
 describe("the habit page is habit-only", () => {
-  it("keeps the four daily nav buttons", () => {
+  it("separates timer, habits and review while keeping account tools reachable", () => {
     loadApp();
 
-    expect(document.querySelectorAll(".nav button[data-page-target]")).toHaveLength(4);
+    expect(Array.from(document.querySelectorAll(".nav button[data-page-target]"), (button) => button.dataset.pageTarget)).toEqual(["timer", "habit", "review", "overview"]);
   });
 
   it("carries the site brand as the way back to the homepage", () => {

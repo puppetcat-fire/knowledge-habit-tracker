@@ -36,6 +36,42 @@
     return node ? { treeId: tree.tree.id, nodeId: node.id, title: node.title || node.id, goal: node.goal || "", verifyHint: node.verifyHint || "", estMinutes: node.estMinutes || 10, reason } : null;
   }
 
+  function planPractice(tree, targetId, lightups, minutes = 15) {
+    const nodes = new Map(tree.nodes.map((node) => [node.id, node]));
+    const completed = new Set(lightups.filter((item) => item.treeId === tree.tree.id && item.status === "confirmed").map((item) => item.nodeId));
+    const prerequisites = new Map();
+    for (const edge of tree.edges || []) {
+      if (edge.type !== "prereq") continue;
+      if (!prerequisites.has(edge.to)) prerequisites.set(edge.to, []);
+      prerequisites.get(edge.to).push(edge.from);
+    }
+    const visiting = new Set();
+    const ordered = [];
+    function visit(id) {
+      if (completed.has(id)) return true;
+      if (visiting.has(id) || !nodes.has(id)) return false;
+      visiting.add(id);
+      for (const before of prerequisites.get(id) || []) {
+        if (!visit(before)) return false;
+      }
+      visiting.delete(id);
+      completed.add(id);
+      ordered.push(nodes.get(id));
+      return true;
+    }
+    if (!visit(targetId)) return null;
+    let remaining = minutes;
+    const steps = [];
+    for (const node of ordered) {
+      if (remaining <= 0) break;
+      const estimate = Number(node.estMinutes) > 0 ? Number(node.estMinutes) : 10;
+      const allocation = Math.min(estimate, remaining);
+      steps.push({ node, minutes: allocation, partial: allocation < estimate });
+      remaining -= allocation;
+    }
+    return steps;
+  }
+
   function weekStart(value) {
     const date = new Date(value);
     if (!Number.isFinite(date.getTime())) return null;
@@ -80,7 +116,56 @@
       ...(tutorial.archived === true ? { archived: true } : {})
     };
   }
-  const rules = { recommendNextAction, habitMilestone, tutorialSnapshot };
+  function hasUnfinishedTimer(timer) {
+    return Boolean(timer && (timer.running || timer.sessionStartedAt || timer.elapsedMs > 0));
+  }
+
+  function normalizeSharedState(raw, { version, normalizeHabit, normalizeEvent, normalizeForest, freeHabitName }) {
+    const candidate = raw && typeof raw === "object" ? raw : {};
+    const timer = candidate.timer && typeof candidate.timer === "object" ? candidate.timer : {};
+    const settings = candidate.settings && typeof candidate.settings === "object" ? candidate.settings : {};
+    const events = Array.isArray(candidate.events) ? candidate.events.map(normalizeEvent).filter(Boolean) : [];
+    const sessionId = hasUnfinishedTimer(timer) && typeof timer.sessionId === "string" &&
+      /^[A-Za-z0-9_-]{1,64}$/.test(timer.sessionId) && !events.some((event) => event.id === timer.sessionId)
+      ? timer.sessionId : null;
+    return {
+      version,
+      habit: normalizeHabit(candidate.habit, true),
+      habitLibrary: Array.isArray(candidate.habitLibrary) ? candidate.habitLibrary.map((habit) => normalizeHabit(habit, false)).filter(Boolean) : [],
+      habitHistory: Array.isArray(candidate.habitHistory)
+        ? candidate.habitHistory.map((habit) => normalizeHabit(habit, false)).filter(Boolean)
+        : [],
+      events,
+      timer: {
+        sessionId,
+        elapsedMs: Number(timer.elapsedMs) > 0 ? Number(timer.elapsedMs) : 0,
+        running: Boolean(timer.running),
+        startedAt: typeof timer.startedAt === "string" ? timer.startedAt : null,
+        sessionStartedAt: typeof timer.sessionStartedAt === "string" ? timer.sessionStartedAt : typeof timer.startedAt === "string" ? timer.startedAt : null,
+        predictionCandidates: Array.isArray(timer.predictionCandidates) ? timer.predictionCandidates.filter((title) => typeof title === "string" && title.trim()).slice(0, 3) : [],
+        predictedAction: typeof timer.predictedAction === "string" ? timer.predictedAction : "",
+        singleLog: typeof timer.singleLog === "string" ? timer.singleLog : "",
+        practiceContext: timer.practiceContext && typeof timer.practiceContext === "object" ? timer.practiceContext : null,
+        selectedOption: ["p1", "p2", "p3", "custom"].includes(timer.selectedOption)
+          ? timer.selectedOption
+          : "custom",
+        selectedHabitId: typeof timer.selectedHabitId === "string" && timer.selectedHabitId ? timer.selectedHabitId : null,
+        selectedHabitExplicit: Boolean(timer.selectedHabitExplicit),
+        selectedHabitName:
+          typeof timer.selectedHabitName === "string" && timer.selectedHabitName
+            ? timer.selectedHabitName
+            : freeHabitName
+      },
+      settings: {
+        hubConnected: Boolean(settings.hubConnected),
+        lastBackupAt: typeof settings.lastBackupAt === "string" ? settings.lastBackupAt : null,
+        actionLogs: Object.fromEntries(Object.entries(settings.actionLogs && typeof settings.actionLogs === "object" ? settings.actionLogs : {}).filter(([key, value]) => key.length <= 80 && typeof value === "string").map(([key, value]) => [key, value.slice(0, 400)]))
+      },
+      forest: normalizeForest(candidate.forest)
+    };
+  }
+
+  const rules = { normalizeSharedState, hasUnfinishedTimer, recommendNextAction, planPractice, habitMilestone, tutorialSnapshot };
   root.KHTProductRules = rules;
   if (typeof module !== "undefined" && module.exports) module.exports = rules;
 })(globalThis);

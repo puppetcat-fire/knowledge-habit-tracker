@@ -94,7 +94,7 @@ describe("light-up drafts from aimed events", () => {
   it("lets a quick note leave the aim alone and produce no draft", () => {
     loadApp({ seedState: aimedState() });
 
-    document.getElementById("timer-single-log").value = "随手记一条，不挂节点";
+    document.getElementById("todo-text").value = "随手记一条，不挂节点";
     document.getElementById("timer-quick-save").click();
 
     const state = getState();

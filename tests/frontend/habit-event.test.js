@@ -177,21 +177,44 @@ describe("habit and event CRUD", () => {
     document.getElementById("timer-prediction").dispatchEvent(
       new Event("input", { bubbles: true, cancelable: true })
     );
-    document.getElementById("timer-single-log").value = "教主好菜，先记一下";
+    document.getElementById("timer-start").click();
+    const journal = document.getElementById("timer-single-log");
+    journal.value = "本次日志要保留";
+    journal.dispatchEvent(new Event("input"));
+    document.getElementById("todo-text").value = "教主好菜，先记一下";
     document.getElementById("timer-quick-save").click();
 
     const state = getState();
     expect(state.events).toHaveLength(1);
-    expect(state.events[0].title).toBe("教程节点整理");
+    expect(state.events[0].title).toBe("教主好菜，先记一下");
     expect(state.events[0].singleLog).toBe("教主好菜，先记一下");
     expect(state.events[0].source).toBe("quick-note");
     expect(state.events[0].habitId).toBeNull();
-    expect(document.getElementById("timer-single-log").value).toBe("");
+    expect(journal.value).toBe("本次日志要保留");
+    expect(state.timer.running).toBe(true);
+    document.querySelector("[data-todo-id]").click();
+    expect(getState().events[0].todoDone).toBe(true);
     expect(document.getElementById("node-candidate-list").textContent).not.toContain("教程节点整理");
     expect(document.getElementById("habit-event-groups").textContent).not.toContain("教程节点整理");
     expect(document.getElementById("done-list").textContent).not.toContain("教程节点整理");
 
     document.querySelector("[data-record-tab-target='quick-notes']").click();
-    expect(document.getElementById("quick-note-list").textContent).toContain("教程节点整理");
+    expect(document.getElementById("quick-note-list").textContent).toContain("教主好菜");
   });
+});
+
+it("ranks habits by identity and keeps unnamed habits editable after reload", () => {
+  const habits = ["甲", "乙", "丙", "丁"].map((name) => ({ id: name, name }));
+  loadApp({ seedState: { habitHistory: habits, events: [{ id: "event", title: "一次活动", habitId: "丁" }] } });
+  expect([...document.querySelectorAll("[data-recommend-habit]")].map((button) => button.dataset.recommendHabit)).toEqual(["丁", "甲", "乙"]);
+  document.getElementById("new-unnamed-habit").click();
+  const id = getState().timer.selectedHabitId;
+  expect(getState().timer.practiceContext.habit.id).toBe(id);
+  const log = document.getElementById("timer-recurring-log");
+  log.value = "先准备材料";
+  log.dispatchEvent(new Event("input"));
+  loadApp({ seedState: getState() });
+  expect(document.getElementById("timer-recurring-log").value).toBe("先准备材料");
+  document.querySelector("[data-edit-habit]").click();
+  expect(document.getElementById("modal-habit-name").value).toBe("未命名习惯");
 });

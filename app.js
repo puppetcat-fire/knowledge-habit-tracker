@@ -18,8 +18,10 @@
     version: STATE_VERSION,
     habit: null,
     habitHistory: [],
+    habitLibrary: [],
     events: [],
     timer: {
+      sessionId: null,
       elapsedMs: 0,
       running: false,
       startedAt: null,
@@ -49,9 +51,14 @@
   let state = null;
   let appBooted = false;
   let remoteSyncReady = false;
+  let retrySessionOnReconnect = false;
+  let sessionRetryTimer = null;
+  let sessionRetryDelay = 1000;
   let stateSync = null;
   let currentUser = null;
   const GUEST_KEY = "kht:guest";
+  const GUEST_STATE_KEY = "kht:guest-state";
+  const OVERLAY_STATE_KEY = "kht:overlay-timer";
   let guestMode = false;
   globalThis.KHTBackupContext = { localOnly: LOCAL_ONLY || window.location.protocol === "file:", flush: () => stateSync ? stateSync.flush() : Promise.resolve(true), get ownerId() { return currentUser?.id; }, get revision() { return stateSync?.revision; } };
   let activeRange = "all";
@@ -59,7 +66,6 @@
   let habitFormOpen = false;
   let activeRecordTab = "events";
   let timerInterval = null;
-  let lastTimerPersist = 0;
   let currentBugList = [];
   let bugSession = 0;
   try {
@@ -96,10 +102,12 @@
     render();
     const practiceId = new URLSearchParams((window.location.hash || "").slice(1)).get("practice");
     if (practiceId && state.events.some((event) => event.id === practiceId && event.source !== "quick-note")) {
-      setActivePage("habit");
+      setActivePage("review");
       document.getElementById("practice-" + practiceId)?.scrollIntoView();
     }
     startTimerTicker();
+    window.addEventListener("pagehide", () => window.clearInterval(timerInterval));
+    window.addEventListener("pageshow", (event) => { if (event.persisted) startTimerTicker(); });
   }
 
   const elements = {
@@ -235,7 +243,7 @@
         return;
       }
       // 计时进行中（未暂停、未结束）时不允许再开始下一次：不能把正在走的这一次改写成下一个动作。
-      if (state.timer.sessionStartedAt || state.timer.running || state.timer.elapsedMs > 0) {
+      if (hasUnfinishedTimer()) {
         setActivePage("timer");
         showMessage(
           elements.timerReport,
@@ -368,7 +376,8 @@
       finishTimer();
     });
 
-    elements.timerQuickSaveButton.addEventListener("click", () => {
+    document.getElementById("todo-form").addEventListener("submit", (event) => {
+      event.preventDefault();
       createQuickNoteEvent();
     });
     elements.timerSingleLogInput.addEventListener("input", () => {
@@ -378,8 +387,9 @@
 
     elements.timerRecurringLog.addEventListener("input", () => {
       const action = currentTimerAction();
-      Object.defineProperty(state.settings.actionLogs, action, { value: elements.timerRecurringLog.value.trim(), enumerable: true, configurable: true, writable: true });
-      if (state.habit && action === state.habit.name) state.habit.recurringLog = elements.timerRecurringLog.value.trim();
+      const habit = getHabitById(state.timer.selectedHabitId);
+      if (habit) habit.recurringLog = elements.timerRecurringLog.value;
+      else Object.defineProperty(state.settings.actionLogs, action, { value: elements.timerRecurringLog.value.trim(), enumerable: true, configurable: true, writable: true });
       saveState();
       renderHabit();
       setRecurringStatus("已自动保存", true);
@@ -388,6 +398,7 @@
     elements.habitPickerToggle.addEventListener("click", () => {
       const hidden = elements.habitPicker.classList.toggle("hidden");
       elements.habitPickerToggle.setAttribute("aria-expanded", String(!hidden));
+      if (!hidden) renderHabitPicker();
     });
 
     elements.habitPickerSearch.addEventListener("input", () => {
@@ -398,11 +409,25 @@
       setSelectedNode(null, null);
     });
 
-    elements.timerSingleLogInput.addEventListener("keydown", (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-        event.preventDefault();
-        createQuickNoteEvent();
-      }
+    document.getElementById("todo-list").addEventListener("change", (event) => {
+      const note = state.events.find((item) => item.source === "quick-note" && item.id === event.target.dataset.todoId);
+      if (note) { note.todoDone = event.target.checked; saveState(); }
+    });
+    document.getElementById("habit-library").addEventListener("click", (event) => {
+      const habit = getHabitById(event.target.dataset.editHabit);
+      if (habit) openHabitModal(habit, "library");
+    });
+    document.getElementById("habit-recommendations").addEventListener("click", (event) => {
+      const habit = getHabitById(event.target.dataset.recommendHabit);
+      if (habit) chooseStartHabit(habit);
+    });
+    document.getElementById("new-unnamed-habit").addEventListener("click", () => {
+      if (hasUnfinishedTimer()) return;
+      const habit = normalizeHabit({ id: createId(), name: "未命名习惯" }, false);
+      state.habitLibrary.unshift(habit);
+      chooseStartHabit(habit);
+      startTimer();
+      renderHabitLibrary();
     });
 
     elements.doneList.addEventListener("click", handleRecordActions);
@@ -629,7 +654,7 @@
   }
 
   function createQuickNoteEvent() {
-    const singleLog = elements.timerSingleLogInput.value.trim();
+    const singleLog = document.getElementById("todo-text").value.trim();
     if (!singleLog) {
       return;
     }
@@ -645,6 +670,7 @@
       createdAt: createdAt.toISOString(),
       lightUp,
       singleLog,
+      todoDone: false,
       source: "quick-note",
       durationMs: null,
       report: buildQuickNoteReport(action, singleLog, createdAt, lightUp),
@@ -652,11 +678,10 @@
       treeId: null
     };
     state.events.unshift(newEvent);
-    elements.timerSingleLogInput.value = "";
-    state.timer.singleLog = "";
+    document.getElementById("todo-text").value = "";
     saveState();
     render();
-    showMessage(elements.timerReport, newEvent.report, true);
+
   }
 
   function resolveSelectedHabitForManualRecord() {
@@ -694,6 +719,7 @@
     elements.timerReport.classList.add("hidden");
     elements.timerReport.textContent = "";
     state.timer.startedAt = new Date().toISOString();
+    if (!state.timer.sessionId) state.timer.sessionId = createId();
     if (!state.timer.sessionStartedAt) state.timer.sessionStartedAt = state.timer.startedAt;
     state.timer.running = true;
     elements.habitPicker.classList.add("hidden");
@@ -716,6 +742,7 @@
   }
 
   function resetTimer() {
+    state.timer.sessionId = null;
     state.timer.elapsedMs = 0;
     state.timer.running = false;
     state.timer.startedAt = null;
@@ -744,7 +771,7 @@
     const lightUp = false;
     const singleLog = elements.timerSingleLogInput.value.trim();
     const newEvent = {
-      id: createId(),
+      id: state.timer.sessionId || createId(),
       habitId: habit ? habit.id : null,
       habitName: habit ? habit.name : null,
       title: action,
@@ -771,9 +798,13 @@
     state.timer.startedAt = null;
     state.timer.practiceContext = null;
     state.timer.singleLog = "";
+    state.timer.sessionId = null;
     state.timer.predictedAction = "";
     state.timer.selectedOption = "custom";
     state.timer.sessionStartedAt = null;
+    state.timer.selectedHabitId = null;
+    state.timer.selectedHabitName = CUSTOM_HABIT_NAME;
+    state.timer.selectedHabitExplicit = false;
     state.timer.predictionCandidates = [];
     elements.timerPredictionInput.value = "";
     elements.timerSingleLogInput.value = "";
@@ -788,6 +819,15 @@
       elements.timerReport.append(document.createElement("br"), link);
     }
     renderTimerHistory(action);
+    const body = document.getElementById("completion-body");
+    body.replaceChildren(...Array.from(elements.timerReport.childNodes, (node) => node.cloneNode(true)));
+    if (habit?.id) {
+      const totals = document.createElement("p");
+      totals.textContent = `${habit.name} · 累计记录 ${state.events.filter((event) => event.habitId === habit.id).length} 次`;
+      body.prepend(totals);
+    }
+    const dialog = document.getElementById("completion-dialog");
+    if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
   }
 
   function startTimerTicker() {
@@ -799,11 +839,6 @@
         return;
       }
       renderTimer();
-      const now = Date.now();
-      if (now - lastTimerPersist > 5000) {
-        lastTimerPersist = now;
-        saveState();
-      }
     }, 250);
   }
 
@@ -813,6 +848,7 @@
     renderHabitHistory();
     renderDoneList();
     renderQuickNoteList();
+    renderHabitLibrary();
     renderNodeCandidates();
     renderHabitEventGroups();
     renderPeriodViews();
@@ -967,6 +1003,8 @@
 
   function renderQuickNoteList() {
     const quickNotes = state.events.filter((event) => event.source === "quick-note");
+    document.getElementById("todo-list").innerHTML = quickNotes.filter((event) => typeof event.todoDone === "boolean").map((event) =>
+      `<label><input type="checkbox" data-todo-id="${escapeAttribute(event.id)}" ${event.todoDone ? "checked" : ""}>${escapeHtml(event.singleLog)}</label>`).join("");
     if (!quickNotes.length) {
       elements.quickNoteList.innerHTML = createEmptyCard("还没有随手记。");
       return;
@@ -1073,7 +1111,7 @@
   }
 
   function renderTimer() {
-    elements.startTimerFromHabitButton.textContent = state.timer.sessionStartedAt || state.timer.running || state.timer.elapsedMs > 0
+    elements.startTimerFromHabitButton.textContent = hasUnfinishedTimer()
       ? "返回当前计时"
       : "从该习惯开始计时";
     const elapsedMs = getElapsedMs();
@@ -1099,9 +1137,11 @@
       elements.timerSuggestions.dataset.renderKey = suggestionKey;
     }
     renderHabitPicker();
-    elements.timerRecurringLog.value = Object.hasOwn(state.settings.actionLogs, prediction) ? state.settings.actionLogs[prediction] : (state.habit?.name === prediction ? state.habit.recurringLog || "" : "");
-    elements.timerSingleLogInput.value = state.timer.singleLog || "";
-    setRecurringStatus(elements.timerRecurringLog.value ? "此事件的步骤与提醒" : "可选，下次做这件事时可复用", Boolean(elements.timerRecurringLog.value));
+    const habit = getHabitById(state.timer.selectedHabitId);
+    const recurringLog = habit ? habit.recurringLog : Object.hasOwn(state.settings.actionLogs, prediction) ? state.settings.actionLogs[prediction] : (state.habit?.name === prediction ? state.habit.recurringLog || "" : "");
+    if (elements.timerRecurringLog.value !== recurringLog) elements.timerRecurringLog.value = recurringLog;
+    if (elements.timerSingleLogInput.value !== state.timer.singleLog) elements.timerSingleLogInput.value = state.timer.singleLog || "";
+    setRecurringStatus(elements.timerRecurringLog.value ? "已保存在重复日志" : "可选，下次做这件事时可复用", Boolean(elements.timerRecurringLog.value));
     renderAimLine();
   }
 
@@ -1229,8 +1269,34 @@
         : `今日尚未完成“${state.habit.name}”，适合先做一次最小动作`;
   }
 
+  function hasUnfinishedTimer() {
+    return globalThis.KHTProductRules.hasUnfinishedTimer(state.timer);
+  }
+
+  function chooseStartHabit(habit) {
+    if (hasUnfinishedTimer()) return;
+    state.timer.selectedHabitId = habit?.id || null;
+    state.timer.selectedHabitName = habit?.name || CUSTOM_HABIT_NAME;
+    state.timer.selectedHabitExplicit = true;
+    state.timer.selectedOption = "custom";
+    if (!state.forest.selectedTutorial) {
+      state.timer.predictedAction = habit?.name || "";
+      elements.timerPredictionInput.value = state.timer.predictedAction;
+    }
+    saveState();
+    renderTimer();
+  }
+
+  function renderHabitLibrary() {
+    document.getElementById("habit-library").innerHTML = state.habitLibrary.map((habit) =>
+      `<button class="secondary" type="button" data-edit-habit="${escapeAttribute(habit.id)}">编辑习惯 · ${escapeHtml(habit.name)}</button>`).join("");
+  }
+
   function renderHabitPicker() {
     ensureHabitSelection();
+    const open = hasUnfinishedTimer();
+    document.getElementById("habit-start").hidden = open;
+    if (open && elements.habitPicker.classList.contains("hidden")) return;
     const keyword = elements.habitPickerSearch.value.trim().toLowerCase();
     const habits = getAvailableHabits().filter((habit) => {
       if (!keyword) {
@@ -1238,6 +1304,14 @@
       }
       return habit.name.toLowerCase().includes(keyword);
     });
+
+    const available = getAvailableHabits();
+    const scores = new Map(available.map((habit) => [habit.id, habit.active ? 4 : 0]));
+    state.events.filter((event) => event.source !== "quick-note" && scores.has(event.habitId))
+      .slice(0, 10).forEach((event, index) => scores.set(event.habitId, scores.get(event.habitId) + Math.max(1, 5 - index)));
+    const recommended = available.slice().sort((left, right) => scores.get(right.id) - scores.get(left.id)).slice(0, 3);
+    document.getElementById("habit-recommendations").innerHTML = recommended.map((habit) =>
+      `<button class="habit-picker-item" type="button" data-recommend-habit="${escapeAttribute(habit.id)}" aria-pressed="${habit.id === state.timer.selectedHabitId}">${escapeHtml(habit.name)}</button>`).join("");
 
     const items = [{ id: "", name: CUSTOM_HABIT_NAME, label: CUSTOM_HABIT_NAME }].concat(
       habits.map((habit) => ({
@@ -1268,14 +1342,17 @@
 
     Array.from(elements.habitPickerList.querySelectorAll(".habit-picker-item")).forEach((button) => {
       button.addEventListener("click", () => {
-        const habitId = button.dataset.habitId || null;
-        const habitName = button.dataset.habitName || CUSTOM_HABIT_NAME;
-        state.timer.selectedHabitId = habitId;
-        state.timer.selectedHabitName = habitName;
-        state.timer.selectedHabitExplicit = true;
-        if (state.timer.practiceContext) state.timer.practiceContext.habit = { id: habitId, name: habitName };
-        saveState();
-        renderHabitPicker();
+        const habit = getHabitById(button.dataset.habitId);
+        if (hasUnfinishedTimer()) {
+          state.timer.selectedHabitId = habit?.id || null;
+          state.timer.selectedHabitName = habit?.name || CUSTOM_HABIT_NAME;
+          state.timer.selectedHabitExplicit = true;
+          if (state.timer.practiceContext) state.timer.practiceContext.habit = habit ? { id: habit.id, name: habit.name } : null;
+          saveState();
+          renderTimer();
+        } else {
+          chooseStartHabit(habit);
+        }
       });
     });
   }
@@ -1436,10 +1513,7 @@
         return;
       }
 
-      const record =
-        modalContext.source === "active"
-          ? state.habit
-          : state.habitHistory.find((item) => item.id === modalContext.id);
+      const record = getHabitById(modalContext.id);
       if (!record) {
         closeModal();
         return;
@@ -1473,15 +1547,17 @@
       }
       record.title = title;
       record.singleLog = logInput ? logInput.value.trim() : "";
-      record.report = rebuildReport(record);
-      const draft = findLightUpByEventId(record.id);
-      if (draft?.status === "draft") {
-        draft.evidence.detail = record.singleLog || record.title;
-      }
+      refreshEventEvidence(record);
       saveState();
       render();
       closeModal();
     }
+  }
+
+  function refreshEventEvidence(record) {
+    record.report = rebuildReport(record);
+    const draft = findLightUpByEventId(record.id);
+    if (draft?.status === "draft") draft.evidence.detail = record.singleLog || record.title;
   }
 
   async function submitBugReport() {
@@ -1682,14 +1758,14 @@
     state.habitHistory.forEach((habit) => {
       habits.push({ ...habit, active: false });
     });
-    return habits;
+    return habits.concat(state.habitLibrary);
   }
 
   function getHabitById(id) {
     if (state.habit && state.habit.id === id) {
       return state.habit;
     }
-    return state.habitHistory.find((habit) => habit.id === id) || null;
+    return state.habitHistory.find((habit) => habit.id === id) || state.habitLibrary.find((habit) => habit.id === id) || null;
   }
 
   function getPredictionCandidates() {
@@ -1746,14 +1822,6 @@
   }
 
   function resolveQuickNoteTitle(singleLog) {
-    const typedAction = elements.timerPredictionInput.value.trim();
-    if (typedAction) {
-      return typedAction;
-    }
-    const candidates = getPredictionCandidates();
-    if (candidates[0]) {
-      return candidates[0];
-    }
     const compact = singleLog.replace(/\s+/g, " ").trim();
     if (compact.length <= 18) {
       return compact;
@@ -1798,7 +1866,7 @@
     const segments = [
       `${formatDateTime(createdAt.toISOString())} 完成了“${title}”`,
       habit && habit.name ? `挂靠习惯：${habit.name}` : null,
-      lightUp ? "已标记为点亮事件" : "仅保存在本地",
+      lightUp ? "已标记为点亮事件" : null,
       singleLog ? `单次备注：${singleLog}` : null
     ].filter(Boolean);
     return segments.join(" · ");
@@ -1809,7 +1877,7 @@
       `${formatDateTime(createdAt.toISOString())} 专注 ${formatDuration(durationMs)}`,
       `动作：${action}`,
       habit && habit.name ? `挂靠习惯：${habit.name}` : null,
-      lightUp ? "已标记为点亮事件" : "仅保存在本地",
+      lightUp ? "已标记为点亮事件" : null,
       singleLog ? `单次备注：${singleLog}` : null
     ].filter(Boolean);
     return segments.join(" · ");
@@ -1819,7 +1887,7 @@
     const segments = [
       `${formatDateTime(createdAt.toISOString())} 记录了一条随手记`,
       `标题：${action}`,
-      lightUp ? "已标记为点亮事件" : "仅保存在本地",
+      lightUp ? "已标记为点亮事件" : null,
       `内容：${singleLog}`
     ].filter(Boolean);
     return segments.join(" · ");
@@ -2035,7 +2103,7 @@
 
   function loadState() {
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
+      const raw = window.localStorage.getItem(guestMode ? GUEST_STATE_KEY : STORAGE_KEY);
       if (!raw) {
         return cloneDefaultState();
       }
@@ -2270,42 +2338,9 @@
   }
 
   function normalizeState(raw) {
-    const candidate = raw && typeof raw === "object" ? raw : {};
-    const timer = candidate.timer && typeof candidate.timer === "object" ? candidate.timer : {};
-    const settings = candidate.settings && typeof candidate.settings === "object" ? candidate.settings : {};
-    return {
-      version: STATE_VERSION,
-      habit: normalizeHabit(candidate.habit, true),
-      habitHistory: Array.isArray(candidate.habitHistory)
-        ? candidate.habitHistory.map((habit) => normalizeHabit(habit, false)).filter(Boolean)
-        : [],
-      events: Array.isArray(candidate.events) ? candidate.events.map(normalizeEvent).filter(Boolean) : [],
-      timer: {
-        elapsedMs: Number(timer.elapsedMs) > 0 ? Number(timer.elapsedMs) : 0,
-        running: Boolean(timer.running),
-        startedAt: typeof timer.startedAt === "string" ? timer.startedAt : null,
-        sessionStartedAt: typeof timer.sessionStartedAt === "string" ? timer.sessionStartedAt : typeof timer.startedAt === "string" ? timer.startedAt : null,
-        predictionCandidates: Array.isArray(timer.predictionCandidates) ? timer.predictionCandidates.filter((title) => typeof title === "string" && title.trim()).slice(0, 3) : [],
-        predictedAction: typeof timer.predictedAction === "string" ? timer.predictedAction : "",
-        singleLog: typeof timer.singleLog === "string" ? timer.singleLog : "",
-        practiceContext: timer.practiceContext && typeof timer.practiceContext === "object" ? timer.practiceContext : null,
-        selectedOption: ["p1", "p2", "p3", "custom"].includes(timer.selectedOption)
-          ? timer.selectedOption
-          : "custom",
-        selectedHabitId: typeof timer.selectedHabitId === "string" && timer.selectedHabitId ? timer.selectedHabitId : null,
-        selectedHabitExplicit: Boolean(timer.selectedHabitExplicit),
-        selectedHabitName:
-          typeof timer.selectedHabitName === "string" && timer.selectedHabitName
-            ? timer.selectedHabitName
-            : CUSTOM_HABIT_NAME
-      },
-      settings: {
-        hubConnected: Boolean(settings.hubConnected),
-        lastBackupAt: typeof settings.lastBackupAt === "string" ? settings.lastBackupAt : null,
-        actionLogs: Object.fromEntries(Object.entries(settings.actionLogs && typeof settings.actionLogs === "object" ? settings.actionLogs : {}).filter(([key, value]) => key.length <= 80 && typeof value === "string").map(([key, value]) => [key, value.slice(0, 400)]))
-      },
-      forest: normalizeForest(candidate.forest)
-    };
+    return globalThis.KHTProductRules.normalizeSharedState(raw, {
+      version: STATE_VERSION, normalizeHabit, normalizeEvent, normalizeForest, freeHabitName: CUSTOM_HABIT_NAME
+    });
   }
 
   function normalizeForest(raw) {
@@ -2390,6 +2425,7 @@
       endedAt: typeof rawEvent.endedAt === "string" ? rawEvent.endedAt : null,
       lightUp: Boolean(rawEvent.lightUp),
       singleLog: typeof rawEvent.singleLog === "string" ? rawEvent.singleLog : "",
+      ...(typeof rawEvent.todoDone === "boolean" ? { todoDone: rawEvent.todoDone } : {}),
       source:
         rawEvent.source === "timer"
           ? "timer"
@@ -2403,12 +2439,158 @@
 
   function saveState() {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (currentUser && !guestMode && !LOCAL_ONLY) {
+        const { running, startedAt, elapsedMs, predictedAction } = state.timer;
+        window.localStorage.setItem(OVERLAY_STATE_KEY, JSON.stringify({ timer: { running, startedAt, elapsedMs, predictedAction } }));
+      } else {
+        window.localStorage.setItem(guestMode ? GUEST_STATE_KEY : STORAGE_KEY, JSON.stringify(state));
+      }
     } catch {
       if (!stateSync) window.alert("浏览器空间不足，记录尚未保存，请导出备份并保持页面打开。");
     }
     if (!LOCAL_ONLY && remoteSyncReady) {
       scheduleRemoteSave();
+    }
+  }
+
+  function retryInitialSession() {
+    if (!retrySessionOnReconnect || currentUser || guestMode || document.hidden ||
+        document.getElementById("account-submit").disabled) return;
+    void resolveInitialSession();
+  }
+
+  document.addEventListener("visibilitychange", retryInitialSession);
+  window.addEventListener("online", () => {
+    retryInitialSession();
+    if (remoteSyncReady && stateSync?.pending && !stateSync.blocked) void stateSync.flush();
+  });
+
+  function renderDraftRecovery() {
+    const panel = document.getElementById("draft-recovery");
+    const list = document.getElementById("draft-list");
+    const message = document.getElementById("draft-message");
+    list.replaceChildren();
+    const sync = stateSync;
+    panel.hidden = !sync?.conflicts?.length;
+    if (panel.hidden) return;
+    panel.querySelector("summary").textContent = `本机有 ${sync.conflicts.length} 份未合并草稿，点击核对`;
+    const byId = new Map(state.events.map((item) => [item.id, item]));
+    const byStart = new Map();
+    for (const item of state.events) {
+      if (item.source !== "timer" || !item.startedAt) continue;
+      byStart.set(item.startedAt, byStart.has(item.startedAt) ? null : item);
+    }
+
+    function addAction(parent, label, handler) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary";
+      button.textContent = label;
+      button.addEventListener("click", () => {
+        if (sync === stateSync && currentUser?.id === sync.userId) handler();
+      });
+      parent.append(button);
+    }
+
+    function addLine(parent, text) {
+      const line = document.createElement("p");
+      line.textContent = text;
+      parent.append(line);
+      return line;
+    }
+
+    function findSession(id, start) {
+      if (id) {
+        if (state.timer.sessionId === id && hasUnfinishedTimer()) return state.timer;
+        const match = byId.get(id);
+        return match?.source === "timer" ? match : null;
+      }
+      // 旧版本的进行中计时没有 ID，只在首次开始时刻能唯一对应时提供追加操作。
+      if (!start || !Number.isFinite(Date.parse(start))) return null;
+      if (state.timer.sessionStartedAt === start) return byStart.has(start) ? null : state.timer;
+      return byStart.get(start);
+    }
+
+    function showLog(card, title, log, resolve, recurring = false) {
+      const field = recurring ? "recurringLog" : "singleLog";
+      const containsLog = (record) => `\n${record[field] || ""}\n`.includes(`\n${log}\n`);
+      const original = resolve();
+      if (!log || (original && containsLog(original))) return;
+      addLine(card, `${title || "本次日志"} · 本机草稿\n${log}`);
+      if (!original) return;
+      const prior = original[field];
+      addLine(card, `当前日志\n${prior || "（空）"}`);
+      const label = recurring ? "追加到习惯重复日志" : original === state.timer ? "追加到当前计时" : "追加到已结束的事件";
+      addAction(card, label, () => {
+        const target = resolve();
+        if (original !== target || target[field] !== prior || (!recurring && target !== state.timer && !state.events.includes(target))) {
+          message.textContent = "记录已变化，请重新核对后再追加。";
+          renderDraftRecovery();
+          return;
+        }
+        const merged = [prior, log].filter(Boolean).join("\n");
+        if (merged.length > 400) {
+          message.textContent = "合并后超过 400 字，请先复制需要的内容，手动编辑日志。";
+          return;
+        }
+        target[field] = merged;
+        if (!recurring && target !== state.timer) refreshEventEvidence(target);
+        saveState();
+        render();
+        renderDraftRecovery();
+        message.textContent = "已追加日志，原草稿仍可导出。";
+      });
+    }
+
+    function showDraft(card, { draft, raw }) {
+      if (!draft) {
+        addLine(card, "这份本机草稿格式异常，未写入账号。请先导出原始内容留存。");
+        addAction(card, "导出原始内容", () => sync.downloadDraft(raw, "点亮-异常草稿.txt"));
+        return;
+      }
+      const local = normalizeState(draft.state);
+      const heading = document.createElement("strong");
+      heading.textContent = draft.savedAt ? new Date(draft.savedAt).toLocaleString("zh-CN") : "早期本机草稿";
+      card.append(heading);
+      showLog(card, local.timer.predictedAction, local.timer.singleLog,
+        () => findSession(local.timer.sessionId, local.timer.sessionStartedAt));
+      for (const habit of [local.habit, ...local.habitHistory, ...local.habitLibrary]) {
+        if (habit?.recurringLog) {
+          showLog(card, `${habit.name}的重复日志`, habit.recurringLog, () => getHabitById(habit.id), true);
+        }
+      }
+      for (const event of local.events) {
+        const existing = byId.get(event.id);
+        if (event.source === "timer" && (!existing || existing.singleLog !== event.singleLog)) {
+          showLog(card, event.title, event.singleLog, () => findSession(event.id));
+        }
+        if (existing || event.source !== "quick-note" || typeof event.todoDone !== "boolean") continue;
+        const line = addLine(card, event.singleLog);
+        addAction(line, "取回这条待办", () => {
+          if (state.events.some((item) => item.id === event.id)) return;
+          state.events.unshift(event);
+          saveState();
+          render();
+          renderDraftRecovery();
+          message.textContent = "已取回待办，原草稿仍可导出。";
+        });
+      }
+      addAction(card, "导出完整草稿", () => sync.exportPending(draft));
+    }
+
+    for (const entry of sync.conflicts) {
+      const card = document.createElement("article");
+      showDraft(card, entry);
+      addAction(card, "移除本机草稿", () => {
+        if (!window.confirm("移除这份本机草稿？请先核对日志、待办和其他修改，或导出完整草稿。")) return;
+        if (!sync.removeIfUnchanged(entry)) {
+          message.textContent = "其他页面已更新这份草稿，请刷新后核对。";
+          return;
+        }
+        sync.conflicts = sync.conflicts.filter((item) => item !== entry);
+        renderDraftRecovery();
+      });
+      list.append(card);
     }
   }
 
@@ -2594,14 +2776,51 @@
     appBooted = true;
   }
 
+  async function prepareOfflinePage() {
+    if (!window.isSecureContext || !("serviceWorker" in navigator) || !window.location.pathname.startsWith("/habit/")) return;
+    const status = document.getElementById("guest-offline-status");
+    if (guestMode) status.textContent = "正在准备离线计时页…";
+    try {
+      const registration = await navigator.serviceWorker.register("/habit/offline-worker.js", { updateViaCache: "none" });
+      const worker = registration.installing;
+      if (!registration.active && worker) {
+        await new Promise((resolve, reject) => {
+          const changed = () => {
+            if (worker.state === "activated") resolve();
+            else if (worker.state === "redundant") reject(new Error("安装未完成"));
+            else return;
+            worker.removeEventListener("statechange", changed);
+          };
+          worker.addEventListener("statechange", changed);
+          changed();
+        });
+      }
+      await navigator.serviceWorker.ready;
+      if (guestMode) status.textContent = "离线已就绪，可断网后重开此页继续记录。";
+    } catch {
+      if (guestMode) status.textContent = "离线页面尚未就绪，联网后重新打开可重试。";
+    }
+  }
+
   // 游客模式：不建账号，直接用本机存档。注册/登录后由 enterApp() 接管并同步。
-  function enterGuest() {
+  function enterGuest(resume = false) {
+    if (currentUser) return;
+    window.clearTimeout(sessionRetryTimer);
+    retrySessionOnReconnect = false;
     resetBugList();
     guestMode = true;
+    renderDraftRecovery();
     try {
+      // Older versions used one cache. Only resume it for an already active guest session.
+      if (resume && !localStorage.getItem(GUEST_STATE_KEY)) {
+        const legacy = localStorage.getItem(STORAGE_KEY);
+        if (legacy) localStorage.setItem(GUEST_STATE_KEY, legacy);
+      }
       localStorage.setItem(GUEST_KEY, "1");
     } catch { /* 本地存档不可用时忽略 */ }
     state = loadState();
+    document.querySelector(".account-backup-tools").hidden = true;
+    void prepareOfflinePage();
     showApp();
     if (!appBooted) {
       bootApp();
@@ -2619,6 +2838,7 @@
 
   async function enterApp() {
     resetBugList();
+    document.querySelector(".account-backup-tools").hidden = false;
     remoteSyncReady = false;
     stateSync = new window.KHTStateSync(currentUser.id);
     const nextState = await stateSync.load();
@@ -2639,11 +2859,18 @@
     }
     // 启动加载本身不写服务端，等用户第一次改动再同步
     remoteSyncReady = true;
+    void prepareOfflinePage();
+    renderDraftRecovery();
     if (stateSync.pending) void stateSync.flush();
     if (activePage === "bug") void loadRemoteBugs();
   }
 
   function returnToGate() {
+    // Reload releases the old account's timer, DOM drafts and pending UI callbacks.
+    try { localStorage.removeItem(OVERLAY_STATE_KEY); } catch { /* Storage may be disabled. */ }
+    if (timerInterval) window.clearInterval(timerInterval);
+    currentUser = null;
+    stateSync = null;
     resetBugList();
     remoteSyncReady = false;
     const passwordInput = document.getElementById("account-password");
@@ -2651,22 +2878,40 @@
       passwordInput.value = "";
     }
     showGate();
+    window.location.reload();
+  }
+
+  function waitForReconnect() {
+    retrySessionOnReconnect = true;
+    // 网络恢复时浏览器可能没有发出 online，也可能比服务端更早恢复。
+    window.clearTimeout(sessionRetryTimer);
+    sessionRetryTimer = window.setTimeout(retryInitialSession, sessionRetryDelay);
+    sessionRetryDelay = Math.min(sessionRetryDelay * 2, 30000);
+    const errorBox = document.getElementById("account-error");
+    errorBox.textContent = "暂时无法连接，联网后将自动核对账号并恢复本机草稿。也可以先用游客模式单独记录。";
+    errorBox.classList.remove("hidden");
   }
 
   async function resolveInitialSession() {
+    window.clearTimeout(sessionRetryTimer);
+    retrySessionOnReconnect = false;
     let response;
     try {
       response = await window.fetch("/api/me", { credentials: "same-origin" });
     } catch {
       if (window.location.protocol === "file:") {
         fallbackToLocal();
-      } else {
-        const errorBox = document.getElementById("account-error");
-        errorBox.textContent = "本机服务连接中断。请恢复服务后登录，账号记录不会被空白状态覆盖。";
-        errorBox.classList.remove("hidden");
+      } else if (!guestMode && !currentUser && !document.getElementById("account-submit").disabled) {
+        waitForReconnect();
       }
       return;
     }
+    if (guestMode || currentUser || document.getElementById("account-submit").disabled) return;
+    if (response.status >= 500) {
+      waitForReconnect();
+      return;
+    }
+    document.getElementById("account-error").classList.add("hidden");
     if (response.status === 404) {
       if (window.location.protocol === "file:") fallbackToLocal();
       return;
@@ -2676,14 +2921,24 @@
       return;
     }
     const data = await readJsonResponse(response);
-    if (!data || !data.user) {
-      return;
-    }
+    if (guestMode || currentUser || !data?.user || document.getElementById("account-submit").disabled) return;
     currentUser = data.user;
+    const submit = document.getElementById("account-submit");
+    submit.disabled = true;
     try {
       await enterApp();
-    } catch {
+    } catch (error) {
+      currentUser = null;
+      stateSync = null;
       showGate();
+      if (!navigator.onLine || error instanceof TypeError) waitForReconnect();
+      else {
+        const errorBox = document.getElementById("account-error");
+        errorBox.textContent = error.message || "暂时无法打开账号记录，请重试。";
+        errorBox.classList.remove("hidden");
+      }
+    } finally {
+      submit.disabled = false;
     }
   }
 
@@ -2731,11 +2986,14 @@
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (busy) {
+      if (busy || currentUser) {
         return;
       }
+      window.clearTimeout(sessionRetryTimer);
+      retrySessionOnReconnect = false;
       busy = true;
       submitButton.disabled = true;
+      guestButton.disabled = true;
       showError("");
       try {
         const response = await window.fetch(mode === "register" ? "/api/register" : "/api/login", {
@@ -2759,10 +3017,13 @@
         syncGuestChrome();
         await enterApp();
       } catch (error) {
+        currentUser = null;
+        stateSync = null;
         showError(error instanceof TypeError ? "无法连接到账号服务。请稍后再试；本地开发可用 start-product.cmd 启动服务。" : error.message || "连接失败，请稍后再试。");
       } finally {
         busy = false;
         submitButton.disabled = false;
+        guestButton.disabled = false;
       }
     });
 
@@ -2795,7 +3056,7 @@
       resumingGuest = localStorage.getItem(GUEST_KEY) === "1";
     } catch { /* 本地存档不可用时忽略 */ }
     if (resumingGuest) {
-      enterGuest();
+      enterGuest(true);
       return;
     }
     resolveInitialSession();

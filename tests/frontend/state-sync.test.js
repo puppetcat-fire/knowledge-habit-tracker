@@ -29,7 +29,7 @@ describe("account persistence under interruptions", () => {
     expect(document.getElementById("save-status").classList.contains("hidden")).toBe(true);
     expect(await client.flush()).toBe(false);
     expect(document.getElementById("save-status").classList.contains("hidden")).toBe(false);
-    expect(localStorage.getItem("knowledge-habit-pending:alice")).toContain("work");
+    expect(localStorage.getItem(client.key)).toContain("work");
     expect(document.getElementById("save-retry").hidden).toBe(false);
 
     window.fetch.mockResolvedValueOnce(response(null));
@@ -40,8 +40,39 @@ describe("account persistence under interruptions", () => {
     window.fetch.mockResolvedValueOnce(response(null, "r1"));
     expect(await reopened.flush()).toBe(true);
     expect(document.getElementById("save-status").classList.contains("hidden")).toBe(true);
-    expect(localStorage.getItem("knowledge-habit-pending:alice")).toBeNull();
+    expect(localStorage.getItem(client.key)).toBeNull();
     expect(window.fetch.mock.calls.at(-1)[1].headers["If-Match"]).toBe("r0");
+  });
+
+  it("keeps another tab's offline edits when a delayed save succeeds", async () => {
+    const first = new window.KHTStateSync("alice");
+    const second = new window.KHTStateSync("alice");
+    window.fetch = vi.fn().mockResolvedValue(response(null));
+    await first.load();
+    await second.load();
+    let acknowledge;
+    window.fetch.mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve; }));
+    first.queue({ version: 3, timer: { singleLog: "第一份" } });
+    const writing = first.flush();
+    const offline = { version: 3, timer: { singleLog: "第二份" } };
+    second.queue(offline);
+    acknowledge(response(null, "r1"));
+    expect(await writing).toBe(true);
+    expect(JSON.parse(localStorage.getItem(second.key))?.state).toEqual(offline);
+  });
+
+  it("keeps malformed drafts intact without blocking a valid recovery or uploading damaged data", async () => {
+    const client = new window.KHTStateSync("alice");
+    const raw = ['{"state":', '{"revision":"r0","state":[]}', '{"revision":"r0","state":{},"priorState":"invalid"}'];
+    raw.forEach((value, i) => localStorage.setItem(client.prefix + ":" + i, value));
+    const state = { version: 3, events: [{ id: "good" }] };
+    localStorage.setItem(client.prefix, JSON.stringify({ revision: "r0", state }));
+    window.fetch = vi.fn().mockResolvedValueOnce(response(null)).mockResolvedValueOnce(response(state, "r1"));
+    expect(await client.load()).toEqual(state);
+    expect(client.conflicts).toHaveLength(raw.length);
+    expect(await client.flush()).toBe(true);
+    expect(JSON.parse(window.fetch.mock.calls.at(-1)[1].body)).toEqual(state);
+    raw.forEach((value, i) => expect(localStorage.getItem(client.prefix + ":" + i)).toBe(value));
   });
 
   it("does not manufacture an empty state when reading fails", async () => {
@@ -52,16 +83,39 @@ describe("account persistence under interruptions", () => {
     expect(localStorage.length).toBe(0);
   });
 
-  it("blocks a recovered stale draft and keeps it available for export", async () => {
+  it("keeps an older-format conflicting draft for review while opening the saved version", async () => {
     const draft = { revision: "r0", state: { version: 3, events: [{ id: "offline" }] } };
     localStorage.setItem("knowledge-habit-pending:alice", JSON.stringify(draft));
     window.fetch = vi.fn().mockResolvedValue(response({ version: 3, events: [{ id: "other" }] }, "r1"));
     const client = new window.KHTStateSync("alice");
-    await expect(client.load()).rejects.toThrow("另一窗口");
-    expect(await client.flush()).toBe(false);
-    expect(document.getElementById("save-export").hidden).toBe(false);
-    expect(JSON.parse(localStorage.getItem(client.key))).toEqual(draft);
+    expect((await client.load()).events).toEqual([{ id: "other" }]);
+    expect(client.conflicts.map((entry) => entry.draft)).toEqual([draft]);
+    expect(await client.flush()).toBe(true);
+    expect(JSON.parse(localStorage.getItem(client.prefix))).toEqual(draft);
     expect(window.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers competing offline edits for separate review, including after a different tab updates one", async () => {
+    const a = new window.KHTStateSync("alice");
+    const b = new window.KHTStateSync("alice");
+    window.fetch = vi.fn().mockResolvedValue(response(null));
+    await a.load();
+    await b.load();
+    a.queue({ version: 3, timer: { singleLog: "读完第一章" } });
+    b.queue({ version: 3, timer: { singleLog: "补充摘录" } });
+    const reopened = new window.KHTStateSync("alice");
+    expect(await reopened.load()).toBeNull();
+    expect(reopened.conflicts).toHaveLength(2);
+    expect(reopened.pending).toBeNull();
+    const old = reopened.conflicts.find((entry) => entry.key === a.key);
+    a.queue({ version: 3, timer: { singleLog: "读完第二章" } });
+    expect(reopened.removeIfUnchanged(old)).toBe(false);
+    expect(localStorage.getItem(a.key)).toContain("读完第二章");
+    expect(localStorage.getItem(b.key)).toContain("补充摘录");
+    const other = new window.KHTStateSync("ali");
+    await other.load();
+    expect(other.conflicts).toHaveLength(0);
+    expect(other.pending).toBeNull();
   });
 
   it("clears a recovered draft whose exact contents were already saved before the receipt was lost", async () => {
@@ -72,7 +126,7 @@ describe("account persistence under interruptions", () => {
     expect(await client.load()).toEqual(state);
     expect(client.revision).toBe("r1");
     expect(await client.flush()).toBe(true);
-    expect(localStorage.getItem(client.key)).toBeNull();
+    expect(localStorage.getItem(client.prefix)).toBeNull();
     expect(window.fetch).toHaveBeenCalledTimes(1);
     expect(window.fetch.mock.calls[0][1].headers["X-Action-Account"]).toBe("alice");
   });

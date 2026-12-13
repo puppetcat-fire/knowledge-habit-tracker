@@ -14,8 +14,9 @@
       <span id="save-status-message"></span>
       <button id="save-retry" type="button" hidden>重试保存</button>
       <button id="save-export" type="button" hidden>导出未保存记录</button>
-      <button id="save-reload" type="button" hidden>读取已保存版本</button>
+      <button id="save-reload" type="button" hidden>保留草稿，打开账号版本</button>
     </div>
+    <a id="draft-return" class="save-status hidden" href="/habit/">在习惯页查看本机未合并的草稿</a>
     <section id="account-gate" class="account-gate" aria-label="账号">
       <div class="account-card">
         <p class="eyebrow">点亮知识平台</p>
@@ -91,7 +92,7 @@
       </section>
       <section id="personal-home" class="personal-home hidden" aria-label="个人主页" tabindex="-1"></section>
 
-      <section id="next-action" class="next-action hidden" aria-label="接下来五分钟"></section>
+      <section id="next-action" class="next-action hidden" aria-label="下一步实践建议"></section>
       <main id="atlas-stage" class="platform-stage" tabindex="-1">
         <section id="platform-feed" class="platform-feed"></section>
         <aside id="platform-detail" class="platform-detail hidden" aria-label="节点详情" tabindex="-1">

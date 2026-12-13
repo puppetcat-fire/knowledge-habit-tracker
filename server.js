@@ -139,6 +139,30 @@ function createApp(overrides = {}) {
   // 工具页放在仓库的 tools/ 里，和代码一起版本化；/tools/ 其余页面仍是服务器上的静态文件。
   app.use("/tools", express.static(path.join(ROOT_DIR, "tools"), { maxAge: 0, etag: false }));
 
+  const runtime = {
+    habitUrl: config.habitUrl || "/habit/",
+    platformUrl: config.platformUrl || "/platform/",
+    ...(config.communityEnabled ? { communityUrl: "/review/" } : {})
+  };
+  const runtimeScript = `window.KHTRuntime = ${JSON.stringify(runtime).replace(/</g, "\\u003c")};`;
+
+  app.get("/habit/offline-worker.js", (_req, res) => {
+    const assets = Object.fromEntries(Array.from(HABIT_PUBLIC_FILES, ([url, file]) => [
+      url, fs.readFileSync(path.join(ROOT_DIR, file))
+    ]));
+    assets["/habit/runtime-config.js"] = Buffer.from(runtimeScript);
+    const integrity = Object.fromEntries(Object.entries(assets).map(([url, bytes]) =>
+      [url, "sha256-" + nodeCrypto.createHash("sha256").update(bytes).digest("base64")]));
+    const manifest = JSON.stringify(integrity);
+    const version = nodeCrypto.createHash("sha256").update(manifest).digest("hex");
+    const worker = fs.readFileSync(path.join(ROOT_DIR, "habit-offline-worker.js"), "utf8");
+    res.type("application/javascript").set("Cache-Control", "no-store").send(
+      `const assetIntegrity = ${manifest};
+const cacheName = "kht-habit-shell-${version}";
+${worker}`
+    );
+  });
+
   PUBLIC_FILES.forEach((fileName, route) => {
     app.get(route, (_req, res) => {
       // 本地试用期间每次刷新都要看到最新资源，因此所有静态文件都不缓存
@@ -164,12 +188,7 @@ function createApp(overrides = {}) {
   });
 
   app.get(["/runtime-config.js", "/habit/runtime-config.js", "/platform/runtime-config.js", "/knowledge/runtime-config.js"], (_req, res) => {
-    const runtime = {
-      habitUrl: config.habitUrl || "/habit/",
-      platformUrl: config.platformUrl || "/platform/",
-      ...(config.communityEnabled ? { communityUrl: "/review/" } : {})
-    };
-    res.type("application/javascript").set("Cache-Control", "no-store").send(`window.KHTRuntime = ${JSON.stringify(runtime).replace(/</g, "\\u003c")};`);
+    res.type("application/javascript").set("Cache-Control", "no-store").send(runtimeScript);
   });
 
   app.get("/api/bugs", (req, res) => {

@@ -1,9 +1,13 @@
 (function exposeStateSync(root) {
-  // 每个账号有独立的待保存副本。服务端版本用于拒绝旧窗口覆盖新记录。
+  // 每个页面只写自己的副本，保存回执不能清掉其他窗口后来排队的编辑。
   class StateSync {
     constructor(userId) {
       this.userId = userId;
-      this.key = `knowledge-habit-pending:${userId}`;
+      this.prefix = `knowledge-habit-pending:${userId}`;
+      const token = root.crypto.getRandomValues(new Uint32Array(4)).join("-");
+      this.key = `${this.prefix}:${token}`;
+      this.recovered = null;
+      this.conflicts = [];
       this.revision = null;
       this.pending = null;
       this.attemptedState = null;
@@ -18,10 +22,50 @@
       if (this.retry) this.retry.onclick = () => { void this.flush(); };
       if (this.exportButton) this.exportButton.onclick = () => this.exportPending();
       if (this.reloadButton) this.reloadButton.onclick = () => {
-        if (!root.confirm("读取账号已保存的版本？本页未保存记录请先导出备份。")) return;
-        root.localStorage.removeItem(this.key);
+        if (!this.storePending()) return;
         root.location.reload();
       };
+    }
+
+    readDrafts() {
+      const drafts = [];
+      for (const key of Object.keys(root.localStorage)) {
+        if (key !== this.prefix && !key.startsWith(this.prefix + ":")) continue;
+        const raw = root.localStorage.getItem(key);
+        if (raw === null) continue;
+        let draft = null;
+        try {
+          const parsed = JSON.parse(raw);
+          const isState = (value) => value && typeof value === "object" && !Array.isArray(value);
+          if (typeof parsed?.revision === "string" && isState(parsed.state) &&
+              (parsed.priorState == null || isState(parsed.priorState))) draft = parsed;
+        } catch {
+          // 单独保留无法解析的原文，不阻塞账号读取或其他草稿的恢复。
+        }
+        drafts.push({ key, raw, draft });
+      }
+      return drafts;
+    }
+
+    removeIfUnchanged(entry) {
+      if (root.localStorage.getItem(entry.key) !== entry.raw) return false;
+      root.localStorage.removeItem(entry.key);
+      return true;
+    }
+
+    storePending() {
+      if (!this.pending) return true;
+      try {
+        root.localStorage.setItem(this.key, JSON.stringify(this.pending));
+        if (this.recovered) {
+          this.removeIfUnchanged(this.recovered);
+          this.recovered = null;
+        }
+        return true;
+      } catch {
+        this.show("浏览器空间不足，记录尚未安全保存。请保持页面打开并导出备份。", true);
+        return false;
+      }
     }
 
     show(message, problem = false) {
@@ -56,26 +100,27 @@
 
     async load() {
       try {
-        const raw = root.localStorage.getItem(this.key);
-        this.pending = raw ? JSON.parse(raw) : null;
         const data = await this.read();
         this.revision = data.revision;
-        if (this.pending && JSON.stringify(this.pending.state) === JSON.stringify(data.state)) {
-          this.pending = null;
-          root.localStorage.removeItem(this.key);
-        }
-        if (this.pending) {
-          if (this.pending.priorState && JSON.stringify(this.pending.priorState) === JSON.stringify(data.state)) {
+        const saved = JSON.stringify(data.state);
+        const drafts = this.readDrafts().filter((entry) => {
+          if (!entry.draft || JSON.stringify(entry.draft.state) !== saved) return true;
+          this.removeIfUnchanged(entry);
+          return false;
+        });
+        // 只有一个可安全续写的版本才自动恢复，冲突副本留待本人查看。
+        const resumable = drafts.filter(({ draft }) => draft && (draft.revision === data.revision ||
+          (draft.priorState && JSON.stringify(draft.priorState) === saved)));
+        this.recovered = resumable.length === 1 ? resumable[0] : null;
+        this.conflicts = drafts.filter((entry) => entry !== this.recovered);
+        if (this.recovered) {
+          this.pending = this.recovered.draft;
+          if (this.pending.priorState && JSON.stringify(this.pending.priorState) === saved) {
             this.pending.revision = data.revision;
             delete this.pending.priorState;
-            root.localStorage.setItem(this.key, JSON.stringify(this.pending));
-          }
-          if (this.pending.revision !== data.revision) {
-            this.blocked = true;
-            throw new Error("另一窗口已更新账号记录。请先导出本页未保存记录，再读取已保存版本。");
           }
           this.show("已恢复上次未保存的记录，正在重试保存。", true);
-          return this.pending.state;
+          return JSON.parse(JSON.stringify(this.pending.state));
         }
         this.show("账号记录已读取");
         return data.state;
@@ -88,18 +133,13 @@
     queue(state) {
       // 把快照连同其基线保存，重开页面仍能恢复；不使用其他账号的缓存。
       const priorState = this.attemptedState || this.pending?.priorState;
-      this.pending = { revision: this.revision, state: JSON.parse(JSON.stringify(state)) };
+      this.pending = { revision: this.revision, state: JSON.parse(JSON.stringify(state)), savedAt: Date.now() };
       if (priorState) this.pending.priorState = priorState;
-      try {
-        root.localStorage.setItem(this.key, JSON.stringify(this.pending));
+      if (this.storePending()) {
         this.show("记录已保留在此浏览器，等待写入账号。");
-      } catch {
-        this.show("浏览器空间不足，记录尚未安全保存。请保持页面打开并导出备份。", true);
+        if (this.blocked) this.show("其他窗口有更新。本页改动已单独保存在浏览器里。", true);
       }
-      if (this.blocked) {
-        this.show("另一窗口已更新账号记录。本页改动已保留，请先导出，再读取已保存版本。", true);
-        return;
-      }
+      if (this.blocked) return;
       root.clearTimeout(this.timer);
       this.timer = root.setTimeout(() => { void this.flush(); }, 400);
     }
@@ -127,18 +167,26 @@
           const data = await response.json();
           if (!response.ok || !data || data.ok !== true || typeof data.revision !== "string") {
             this.blocked = response.status === 409;
+            if (data?.code === "STATE_CONFLICT") {
+              throw new Error("其他窗口有更新。打开账号版本后，可以查看本机草稿并取回日志和待办。");
+            }
             throw new Error((data && data.message) || "保存失败，记录仍在此浏览器，请重试。");
           }
           this.revision = data.revision;
           this.attemptedState = null;
           if (this.pending.state === snapshot) {
             this.pending = null;
-            root.localStorage.removeItem(this.key);
+            if (this.recovered) {
+              this.removeIfUnchanged(this.recovered);
+              this.recovered = null;
+            } else {
+              root.localStorage.removeItem(this.key);
+            }
             this.show("已保存到本机账号");
           } else {
             this.pending.revision = this.revision;
             delete this.pending.priorState;
-            root.localStorage.setItem(this.key, JSON.stringify(this.pending));
+            this.storePending();
           }
           return true;
         } catch (error) {
@@ -165,13 +213,17 @@
       }
     }
 
-    exportPending() {
-      if (!this.pending) return;
-      const blob = new root.Blob([JSON.stringify(this.pending.state, null, 2)], { type: "application/json" });
+    exportPending(draft = this.pending) {
+      if (!draft) return;
+      this.downloadDraft(JSON.stringify(draft.state, null, 2), "点亮-未保存记录.json", "application/json");
+    }
+
+    downloadDraft(raw, filename, type = "text/plain") {
+      const blob = new root.Blob([raw], { type });
       const url = root.URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = "点亮-未保存记录.json";
+      link.download = filename;
       link.click();
       root.setTimeout(() => root.URL.revokeObjectURL(url), 1000);
     }

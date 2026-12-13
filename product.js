@@ -803,7 +803,7 @@
           } else {
             row.append(item.authorName);
           }
-          row.append(` · ${item.nodeTitle}`);
+          row.append(` · ${item.nodeTitle} · ${item.lightupUsers} 人用此版本公开点亮`);
           if (item.startAction) {
             const action = document.createElement("p");
             action.textContent = item.startAction;
@@ -877,6 +877,12 @@
     target.href = node;
     target.textContent = "查看知识节点";
     row.append(target);
+    if (item.lightUp) {
+      const plan = document.createElement("a");
+      plan.href = "./#plan/" + [item.treeId, item.nodeId].map(encodeURIComponent).join("/");
+      plan.textContent = "我也想做到 · 安排接下来 15 分钟";
+      row.append(" · ", plan);
+    }
     if (item.tutorialId && item.tutorialVersion) {
       const source = document.createElement("a");
       source.href = node + "/tutorial/" + encodeURIComponent(item.tutorialId) + "/" + encodeURIComponent(item.tutorialVersion);
