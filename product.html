@@ -28,6 +28,15 @@
     .practice-result time, .practice-hint { color: #b2cfc7; font-size: .9rem; }
     .practice-links { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem; margin-top: 1rem; }
     .practice-plan { order: 1; background: #a5e1c1; color: #12332c; border-radius: .6rem; padding: .55rem .85rem; text-decoration: none; font-weight: 600; }
+    #practice-detail > a { display: inline-block; margin: .3rem .7rem .3rem 0; }
+    #practice-detail button { font: inherit; font-size: .92rem; padding: .5rem .8rem; margin: .25rem .25rem .25rem 0; border-radius: .5rem; background: #1a3936; color: #c4ecd9; border: 1px solid #53736b; cursor: pointer; }
+    #practice-detail button:hover { background: #234b45; }
+    #practice-detail button:disabled { opacity: .65; cursor: default; }
+    #practice-replications h2 { font-size: 1.2rem; margin-bottom: .4rem; }
+    #practice-replication-list { list-style: none; margin: 0; padding: 0; }
+    #practice-replication-list li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; padding: .7rem 0; overflow-wrap: anywhere; }
+    #practice-replication-list li + li { border-top: 1px solid #365752; }
+    #practice-replication-list time { color: #b2cfc7; font-size: .9rem; }
   </style>
 </head>
 <body>
@@ -79,6 +88,10 @@
         <button id="practice-edit-cancel" type="button">取消编辑</button>
       </form>
       <p id="practice-edit-status" role="status"></p>
+      <section id="practice-replications" hidden aria-labelledby="practice-replications-title">
+        <h2 id="practice-replications-title">跟着这次实践做到了</h2>
+        <ul id="practice-replication-list"></ul>
+      </section>
       <section id="practice-discussion" hidden aria-labelledby="practice-discussion-title">
         <h2 id="practice-discussion-title">实践留言</h2>
         <a href="?view=my-practice-comments">我的留言</a>

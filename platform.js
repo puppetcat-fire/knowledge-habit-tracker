@@ -166,6 +166,9 @@
 
   function bindEvents() {
     elements.platformRoot.addEventListener("click", handlePlatformActions);
+    elements.platformDetailBody.addEventListener("change", (event) => {
+      if (event.target.id === "practice-public" || event.target.id === "practice-lightup") renderSourceOption();
+    });
     if (typeof ResizeObserver === "function") {
       let width = elements.platformFeed.clientWidth;
       new ResizeObserver(() => {
@@ -180,7 +183,7 @@
       elements.platformFeed.querySelector('[data-action="map-fit"]')?.focus();
     });
     document.getElementById("tree-select").addEventListener("change", (event) => {
-      if (window.location.hash.startsWith("#plan/")) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      if (window.location.hash.startsWith("#plan/") || window.location.hash === "#habit-practice") window.history.replaceState(null, "", window.location.pathname + window.location.search);
       browsingTreeId = event.target.value;
       mapZoom = null;
       closePlatformDetail();
@@ -239,7 +242,8 @@
     } else if (action === "record-method") {
       void showHistoricMethod(button);
     } else if (action === "platform-confirm") {
-      void confirmLightUp(button.dataset.id, button.dataset.visibility === "public");
+      const option = button.closest(".record-item")?.querySelector("[data-quote-practice]");
+      void confirmLightUp(button.dataset.id, button.dataset.visibility === "public", option?.checked ? option.value : null);
     } else if (action === "platform-delete") {
       deleteLightUp(button.dataset.id);
     } else if (action === "platform-create-open") {
@@ -306,8 +310,18 @@
     return loaded.concat((overlay.confirmedNodes || []).map((item) => ({ ...item, status: "confirmed" })));
   }
 
+  function requestedPlan() {
+    const rules = globalThis.KHTProductRules;
+    if (window.location.hash !== "#habit-practice") return rules.planRoute(window.location.hash);
+    const habit = state.habit;
+    if (!habit?.active || !habit.practiceGoal) return null;
+    const saved = state.forest.plan;
+    const remainingMs = rules.sameGoal(saved, habit.practiceGoal) && saved.remainingMs > 0 ? saved.remainingMs : 900000;
+    return rules.normalizePlan({ ...habit.practiceGoal, habitId: habit.id, remainingMs });
+  }
+
   function currentPlan() {
-    const route = globalThis.KHTProductRules.planRoute(window.location.hash);
+    const route = requestedPlan();
     const saved = state.forest.plan;
     if (route) return route;
     return saved && saved.treeId === getActiveTree()?.tree.id ? saved : null;
@@ -318,7 +332,34 @@
       state.forest.lightups.concat(myPractice()), Math.ceil(plan.remainingMs / 60000));
   }
 
+  function sourcePractice(goal, treeId, nodeId) {
+    if (LOCAL_ONLY || !goal?.sourceRecordId || goal.treeId !== treeId || goal.targetId !== nodeId) return null;
+    return platformRecords.find((row) => row.id === goal.sourceRecordId && row.lightUp && row.treeId === treeId &&
+      row.nodeId === nodeId && row.authorId !== currentUser.id && row.visibility !== "private");
+  }
+
+  function sourceLink(record) {
+    return `<a href="product.html?view=practice-detail&amp;record=${encodeURIComponent(record.id)}">查看${escapeHtml(record.authorName)}的实践</a>`;
+  }
+
+  function planSource(plan) {
+    if (LOCAL_ONLY || !plan.sourceRecordId) return "";
+    const row = sourcePractice(plan, plan.treeId, plan.targetId);
+    if (!row) return platformRecordsLoad?.treeId === plan.treeId && platformRecordsLoad.status === "ready"
+      ? '<p class="detail-meta">原实践目前不可查看。你的练习可以继续。</p>' : "";
+    const excerpt = row.text?.length > 110 ? row.text.slice(0, 110) + "…" : row.text;
+    return `<div class="practice-source">${sourceLink(row)}${excerpt ? `<p>${escapeHtml(excerpt)}</p>` : ""}</div>`;
+  }
+
   async function leavePlan() {
+    const preview = requestedPlan();
+    if (preview && !globalThis.KHTProductRules.sameGoal(preview, state.forest.plan)) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      browsingTreeId = state.forest.plan?.treeId || preview.treeId;
+      render();
+      if (!LOCAL_ONLY) void loadPlatformRecords();
+      return;
+    }
     if (state.forest.plan && !LOCAL_ONLY) {
       const sync = stateSync;
       const plan = state.forest.plan;
@@ -332,7 +373,7 @@
     }
     state.forest.plan = null;
     if (LOCAL_ONLY) saveLocal();
-    if (window.location.hash.startsWith("#plan/")) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    if (window.location.hash.startsWith("#plan/") || window.location.hash === "#habit-practice") window.history.replaceState(null, "", window.location.pathname + window.location.search);
     renderNextAction();
   }
 
@@ -341,20 +382,25 @@
     const practice = myPractice();
     const plan = currentPlan();
     if (plan) {
-      const { treeId, targetId: nodeId, tutorialId, tutorialVersion } = plan;
+      const { treeId, targetId: nodeId, tutorialId } = plan;
       const target = getActiveTree()?.tree.id === treeId && getNodeById(treeId, nodeId);
       container.classList.remove("hidden");
-      const exit = '<button class="ghost-button" type="button" data-action="plan-end">结束计划</button>';
+      const preview = requestedPlan() && !globalThis.KHTProductRules.sameGoal(plan, state.forest.plan);
+      const exit = `<button class="ghost-button" type="button" data-action="plan-end">${preview ? "退出预览" : "结束计划"}</button>`;
       if (!target) { container.innerHTML = "当前无法查看这个实践目标。" + exit; return; }
       const steps = planSteps(plan);
       const minutesLeft = Math.ceil(plan.remainingMs / 60000);
-      const goal = `<button class="ghost-button" type="button" data-action="platform-view" data-tree-id="${treeId}" data-node-id="${nodeId}">${tutorialId ? "查看原教程版本" : "查看目标"}</button>`;
       const done = state.forest.lightups.concat(practice).some((item) => item.status === "confirmed" && item.treeId === treeId && item.nodeId === nodeId);
-      const status = done ? "你已经点亮过这个目标。" : !minutesLeft ? "本轮已结束，仍可继续练习。" : "前置关系暂时无法排出顺序。";
-      container.innerHTML = `<div><strong>${done ? "目标已点亮" : minutesLeft ? "接下来 " + minutesLeft + " 分钟" : "本轮小结"} · ${escapeHtml(nodeTitle(target))}</strong>
+      const goal = `<button class="ghost-button" type="button" data-action="platform-view" data-tree-id="${treeId}" data-node-id="${nodeId}">${done ? tutorialId ? "按原教程再练一次" : "再练一次" : tutorialId ? "查看原教程版本" : "查看目标"}</button>`;
+      const status = done ? "再次练习会单独记录，保留上次的成果。" : !minutesLeft ? "本轮已结束，仍可继续练习。" : "前置关系暂时无法排出顺序。";
+      const habit = plan.habitId && plan.habitId === state.habit?.id ? state.habit : null;
+      container.innerHTML = `<div class="plan-body"><strong>${done ? "目标已点亮" : minutesLeft ? "接下来 " + minutesLeft + " 分钟" : "本轮小结"} · ${escapeHtml(nodeTitle(target))}</strong>
+        ${habit ? `<p class="detail-meta">本次计入习惯「${escapeHtml(habit.name)}」</p>` : ""}
+        ${planSource(plan)}
+        ${preview && state.forest.plan ? '<p class="detail-meta">开始这项练习会切换当前计划，保留已做的记录。</p>' : ""}
         ${steps?.length ? `<ol>${steps.map(({ node, minutes, partial }) => `<li><button class="ghost-button" type="button" data-action="platform-view" data-tree-id="${treeId}" data-node-id="${escapeAttribute(node.id)}">${escapeHtml(nodeTitle(node))}</button> · ${minutes} 分钟${partial ? "（先做一部分）" : ""}</li>`).join("")}</ol>` :
           `<p>${status}</p>`}</div>
-        <div class="next-action-buttons">${goal}${!minutesLeft && !done ? `<a class="platform-link" href="#plan/${treeId}/${nodeId}${tutorialId ? "/tutorial/" + tutorialId + "/" + tutorialVersion : ""}">再安排 15 分钟</a>` : ""}${exit}</div>`;
+        <div class="next-action-buttons">${goal}${!minutesLeft && !done ? `<a class="platform-link" href="${globalThis.KHTProductRules.planHash(plan)}">再安排 15 分钟</a>` : ""}${exit}</div>`;
       return;
     }
     const suggestion = globalThis.KHTProductRules.recommendNextAction(getActiveTree(), { ...state.forest, lightups: state.forest.lightups.concat(practice) });
@@ -645,6 +691,10 @@
       canEditNode(node)
         ? `<button id="node-edit" class="ghost-button" type="button" data-action="platform-edit-open">编辑</button>`
         : "";
+    const plan = currentPlan();
+    const isTarget = plan?.treeId === treeId && plan.targetId === nodeId;
+    const tutorial = linkedTutorial?.treeId === treeId && linkedTutorial.nodeId === nodeId ? linkedTutorial.tutorial : null;
+    const planUrl = globalThis.KHTProductRules.planHash({ treeId, targetId: nodeId, tutorialId: tutorial?.id, tutorialVersion: tutorial?.version });
     const headerHtml = detailEditing
       ? `${ownershipHtml}${renderNodeEditForm(node)}`
       : `
@@ -653,8 +703,8 @@
         ${editButtonHtml}
         <div class="detail-meta">${escapeHtml(node.goal || "暂无目标说明")}</div>
         ${node.verifyHint ? `<p class="practice-check"><strong>如何自证</strong> ${escapeHtml(node.verifyHint)}</p>` : ""}
-        ${currentPlan() ? '<button class="ghost-button" data-action="back-to-plan" type="button">返回当前计划</button>' : ""}
-        <a class="platform-link" href="#plan/${encodeURIComponent(treeId)}/${encodeURIComponent(nodeId)}">按我的进度安排 15 分钟</a>
+        ${plan ? '<button class="ghost-button" data-action="back-to-plan" type="button">返回当前计划</button>' : ""}
+        ${isTarget ? "" : `<a id="node-plan" class="platform-link" href="${escapeAttribute(planUrl)}">${plan ? "单独为这一步安排 15 分钟" : "按我的进度安排 15 分钟"}</a>`}
       `;
     elements.platformDetailBody.innerHTML = `
       ${headerHtml}
@@ -687,6 +737,7 @@
         </label>
         <label class="check-field"><input id="practice-lightup" type="checkbox">我已完成这个目标，作为一次自证点亮</label>
         <label class="check-field"><input id="practice-public" type="checkbox"${canSharePractice({ treeId, nodeId }) ? "" : " disabled"}>公开分享这次记录（文字、图片与方法引用）</label>
+        <label id="practice-source-option" class="check-field source-option hidden"><input id="practice-source" type="checkbox"><span></span></label>
         <p class="detail-meta">未勾选分享时，只保存在自己的账号。</p>
         <div id="practice-status" class="report hidden"></div>
         <button class="primary" type="button" data-action="platform-submit">记一次</button>
@@ -716,11 +767,25 @@
     select.add(option);
   }
 
+  function renderSourceOption() {
+    if (!detailNode) return;
+    const { treeId, nodeId } = detailNode;
+    const sharing = document.getElementById("practice-public").checked && document.getElementById("practice-lightup").checked;
+    const source = sharing && sourcePractice(currentPlan(), treeId, nodeId);
+    const label = document.getElementById("practice-source-option");
+    const checkbox = document.getElementById("practice-source");
+    if (checkbox.value !== source?.id) checkbox.checked = false;
+    checkbox.value = source?.id || "";
+    label.classList.toggle("hidden", !source);
+    label.querySelector("span").textContent = source ? "公开点亮时标注参考了" + source.authorName + "的实践" : "";
+  }
+
   function renderDetailRecords() {
     const list = document.getElementById("detail-practice-records");
     if (!list || !detailNode) return;
     const { treeId, nodeId } = detailNode;
     const records = recordsForNode(treeId, nodeId);
+    renderSourceOption();
     document.getElementById("node-progress").textContent = nodeProgress(treeId, nodeId, records).summary;
     elements.platformDetailBody.querySelectorAll("[data-participants]").forEach((label) => {
       label.textContent = participantText(records, label.dataset.participants, label.dataset.version);
@@ -1191,6 +1256,9 @@
     const textHtml = record.text ? `<div class="record-text">${escapeHtml(record.text)}</div>` : "";
     const methodHtml = record.tutorialSnapshot ? `<details class="record-method"><summary>当时所用方法：${escapeHtml(record.tutorialSnapshot.title)} · ${escapeHtml(record.tutorialSnapshot.version.slice(0, 8))}</summary><div class="record-text">${escapeHtml(record.tutorialSnapshot.method)}</div></details>` : record.tutorialId && record.tutorialVersion ? `<div class="record-method"><button class="ghost-button" data-action="record-method" data-method-id="${escapeAttribute(record.tutorialId)}" data-version="${escapeAttribute(record.tutorialVersion)}">查看当时所用方法 · ${escapeHtml(record.tutorialVersion.slice(0, 8))}</button><div class="record-text"></div></div>` :
       record.tutorialUnavailable ? '<p class="detail-meta">原教程版本目前不可访问。</p>' : "";
+    const source = sourcePractice(record.practiceGoal, record.treeId, record.nodeId);
+    const quote = source && canSharePractice(record) && (record.status === "draft" || record.visibility === "private")
+      ? `<label class="check-field source-option"><input type="checkbox" data-quote-practice value="${escapeAttribute(source.id)}">公开时标注参考了${escapeHtml(source.authorName)}的实践</label>` : "";
     const actionsHtml = record.lightUpId
       ? `
         <div class="record-actions">
@@ -1215,6 +1283,8 @@
         ${methodHtml}
         ${imagesHtml}
         ${!LOCAL_ONLY && !record.lightUpId && record.authorId ? `<a class="ghost-button" href="product.html?view=practice-detail&amp;record=${encodeURIComponent(record.id)}">查看实践详情</a>` : ""}
+        ${quote}
+        ${record.sourceRecordId ? `<a class="platform-link" href="product.html?view=practice-detail&amp;record=${encodeURIComponent(record.sourceRecordId)}">查看参考的实践</a>` : ""}
         ${actionsHtml}
       </article>
     `;
@@ -1231,6 +1301,7 @@
       .map((lightUp) => ({
         id: lightUp.id,
         lightUpId: lightUp.id,
+        practiceGoal: state.events.find((event) => event.id === lightUp.eventId)?.practiceGoal,
         status: lightUp.status,
         treeId,
         nodeId,
@@ -1401,7 +1472,7 @@
 
   function readNodeRoute() {
     if (!currentUser || !platformBooted || elements.platformRoot.classList.contains("hidden")) return;
-    const plan = globalThis.KHTProductRules.planRoute(window.location.hash);
+    const plan = requestedPlan();
     if (plan) {
       browsingTreeId = plan.treeId;
       closePlatformDetail();
@@ -1441,7 +1512,11 @@
     if (linkedTutorial !== target || currentUser?.id !== owner || window.location.hash !== hash) return;
     const section = document.getElementById("linked-tutorial");
     if (section) section.innerHTML = renderLinkedTutorial();
-    if (target.tutorial) addPracticeOption(target.tutorial);
+    if (target.tutorial) {
+      addPracticeOption(target.tutorial);
+      const link = document.getElementById("node-plan");
+      if (link) link.href = globalThis.KHTProductRules.planHash({ treeId, targetId: nodeId, tutorialId: id, tutorialVersion: version });
+    }
   }
 
   async function fetchLinkedTutorial({ treeId, nodeId, id, version }) {
@@ -1672,12 +1747,19 @@
       return;
     }
     const lightUp = lightInput.checked;
+    const quote = document.getElementById("practice-source");
+    const sourceRecordId = quote.checked ? quote.value : null;
+    if (sourceRecordId && (!lightUp || visibility !== "public")) {
+      setPracticeStatus("只有公开自证时才会关联他人的实践。要私人保存，请先取消标注。");
+      return;
+    }
+    if (sourceRecordId) reference.sourceRecordId = sourceRecordId;
     const ownerId = currentUser?.id;
     const current = () => currentUser?.id === ownerId && textInput.isConnected;
     const finish = () => {
       if (!current()) return;
       const currentFiles = Array.from(imageInput.files || []);
-      const unchanged = method.value === selected && textInput.value === draft && publicInput.checked === (visibility === "public") &&
+      const unchanged = (quote.checked ? quote.value : null) === sourceRecordId && method.value === selected && textInput.value === draft && publicInput.checked === (visibility === "public") &&
         lightInput.checked === lightUp && currentFiles.length === files.length && currentFiles.every((file, i) => file === files[i]);
       if (unchanged) {
         textInput.value = "";
@@ -1685,6 +1767,7 @@
         publicInput.checked = false;
         lightInput.checked = false;
         method.value = "";
+        quote.checked = false;
       }
       practiceRequests.delete(textInput);
       render(true);
@@ -1780,7 +1863,7 @@
   }
 
   // L1 自证：一次点击即确认，不打分、不判题。已确认的重复调用不改状态（幂等）。
-  async function confirmLightUp(id, shareRequested) {
+  async function confirmLightUp(id, shareRequested, sourceRecordId = null) {
     const lightUp = state.forest.lightups.find((item) => item.id === id);
     const shareConfirmed = !LOCAL_ONLY && shareRequested && lightUp?.visibility === "private";
     if (!lightUp || (lightUp.status === "confirmed" && !shareConfirmed) || publishingLightups.has(id)) {
@@ -1809,7 +1892,7 @@
         const key = "confirm-lightup-" + id;
         const headers = { "X-Action-Account": owner, "X-Practice-Draft": id };
         if (/^[A-Za-z0-9_-]{16,100}$/.test(key)) headers["Idempotency-Key"] = key;
-        const result = await postPracticeRecord({ treeId: lightUp.treeId, nodeId: lightUp.nodeId, text: lightUp.evidence.detail || "完成了这次实践", eventId: lightUp.eventId, visibility: "public", lightUp: true, tutorialId: lightUp.tutorialId || tutorialSnapshot?.id, tutorialVersion: tutorialSnapshot?.version }, headers);
+        const result = await postPracticeRecord({ treeId: lightUp.treeId, nodeId: lightUp.nodeId, text: lightUp.evidence.detail || "完成了这次实践", eventId: lightUp.eventId, visibility: "public", lightUp: true, tutorialId: lightUp.tutorialId || tutorialSnapshot?.id, tutorialVersion: tutorialSnapshot?.version, ...(sourceRecordId ? { sourceRecordId } : {}) }, headers);
         if (!current()) return;
         if (!result.ok) {
           if (result.code === "TUTORIAL_ARCHIVED" && tutorialSnapshot) {
@@ -1879,7 +1962,20 @@
   function applyAim(treeId, nodeId, tutorial = null) {
     const plan = currentPlan();
     const step = plan && plan.treeId === treeId && planSteps(plan)?.find(({ node }) => node.id === nodeId);
-    state.forest.plan = step ? { ...plan, stepId: nodeId, minutes: step.minutes } : null;
+    const isGoal = plan && plan.treeId === treeId && plan.targetId === nodeId;
+    if (step || isGoal) {
+      const remainingMs = plan.remainingMs || 900000;
+      const minutes = step?.minutes || Math.min(getNodeById(treeId, nodeId)?.estMinutes || 10, Math.ceil(remainingMs / 60000));
+      state.forest.plan = { ...plan, stepId: nodeId, minutes, remainingMs };
+      if (plan.habitId && plan.habitId === state.habit?.id && globalThis.KHTProductRules.sameGoal(state.habit.practiceGoal, plan)) {
+        Object.assign(state.timer, { selectedHabitId: plan.habitId, selectedHabitName: state.habit.name, selectedHabitExplicit: true });
+      } else {
+        delete state.forest.plan.habitId;
+      }
+    } else if (state.forest.plan) {
+      delete state.forest.plan.stepId;
+      delete state.forest.plan.minutes;
+    }
     state.forest.selectedNodeId = nodeId;
     state.forest.selectedNodeAt = new Date().toISOString();
     state.forest.selectedTutorial = globalThis.KHTProductRules.tutorialSnapshot(tutorial);
@@ -1931,7 +2027,14 @@
         plan: state.forest.plan,
         activeTreeId: state.forest.activeTreeId
       };
-      serverState.timer = { ...(serverState.timer || {}), predictedAction: state.timer.predictedAction };
+      serverState.timer = { ...(serverState.timer || {}) };
+      if (!serverState.timer.predictedAction?.trim()) serverState.timer.predictedAction = state.timer.predictedAction;
+      const plan = state.forest.plan;
+      if (plan?.habitId && plan.stepId === state.forest.selectedNodeId) {
+        if (serverState.habit?.id !== plan.habitId || !globalThis.KHTProductRules.sameGoal(serverState.habit.practiceGoal, plan))
+          throw new Error("当前养成习惯已变化，请刷新后重新选择。");
+        Object.assign(serverState.timer, { selectedHabitId: plan.habitId, selectedHabitName: serverState.habit.name, selectedHabitExplicit: true });
+      }
       return serverState;
     });
   }
@@ -2069,6 +2172,7 @@
     return {
       id: typeof rawHabit.id === "string" && rawHabit.id ? rawHabit.id : createId(),
       name: rawHabit.name.trim(),
+      ...(rawHabit.practiceGoal ? { practiceGoal: globalThis.KHTProductRules.practiceGoal(rawHabit.practiceGoal) } : {}),
       startDate: typeof rawHabit.startDate === "string" ? rawHabit.startDate : new Date().toISOString(),
       targetDays: clampNumber(rawHabit.targetDays, 21, 365, 60),
       active,
@@ -2091,6 +2195,7 @@
       habitId: typeof rawEvent.habitId === "string" && rawEvent.habitId ? rawEvent.habitId : null,
       habitName: typeof rawEvent.habitName === "string" && rawEvent.habitName ? rawEvent.habitName : null,
       title: rawEvent.title.trim(),
+      ...(rawEvent.practiceGoal ? { practiceGoal: globalThis.KHTProductRules.practiceGoal(rawEvent.practiceGoal) } : {}),
       nodeId: typeof rawEvent.nodeId === "string" && rawEvent.nodeId ? rawEvent.nodeId : null,
       treeId: typeof rawEvent.treeId === "string" && rawEvent.treeId ? rawEvent.treeId : null,
       tutorialSnapshot: globalThis.KHTProductRules.tutorialSnapshot(rawEvent.tutorialSnapshot),

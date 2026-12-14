@@ -30,6 +30,117 @@ describe("records", () => {
     return agent;
   }
 
+  it("links only another author's public self-confirmation of the same goal", async () => {
+    const author = await register("first-author");
+    const learner = await register("learner");
+    const data = { treeId: TREE_ID, nodeId: NODE_ID, text: "我也做到了", visibility: "public", lightUp: true };
+    const save = async (changes) => (await author.post("/api/records").send({ ...data, ...changes }).expect(201)).body.record;
+    const source = await save({ text: "代回检验" });
+    const result = { ...data, sourceRecordId: source.id };
+    await author.post("/api/records").send(result).expect(409);
+    await learner.post("/api/records").send({ ...result, lightUp: false }).expect(400);
+    await learner.post("/api/records").send({ ...result, sourceRecordId: [source.id] }).expect(400);
+    await learner.post("/api/records").send({ ...result, nodeId: "like-terms" }).expect(409);
+    await learner.post("/api/records").send({ ...result, treeId: "mysql", nodeId: "mysql-select" }).expect(409);
+    for (const id of ["missing", (await save({ lightUp: false })).id, (await save({ visibility: "private" })).id]) {
+      const rejected = await learner.post("/api/records").send({ ...data, sourceRecordId: id }).expect(409);
+      expect(rejected.body.code).toBe("PRACTICE_SOURCE_UNAVAILABLE");
+    }
+    const { body: { record } } = await learner.post("/api/records").send({ ...data, visibility: "public" }).expect(201);
+    expect(record).not.toHaveProperty("sourceRecordId");
+    expect((await learner.get("/api/records/" + source.id)).body.replications).toEqual([]);
+  });
+
+  it("checks the draft's original goal only when the learner explicitly includes the source", async () => {
+    const author = await register("source-writer");
+    const learner = await register("draft-learner");
+    const scope = { treeId: TREE_ID, nodeId: NODE_ID };
+    const original = { ...scope, text: "求解方程", visibility: "public", lightUp: true };
+    const { body: { record } } = await author.post("/api/records").send(original).expect(201);
+    const goal = { treeId: TREE_ID, targetId: NODE_ID, sourceRecordId: record.id };
+    const drafts = [goal, { ...goal, treeId: "mysql" }, { ...goal, targetId: "like-terms" }, { ...goal, sourceRecordId: "elsewhere" }];
+    const events = drafts.map((practiceGoal, i) => ({ id: "practice-" + i, practiceGoal }));
+    const lightups = events.map(({ id }) => ({ ...scope, id: "draft-" + id, eventId: id, status: "draft", evidence: { detail: original.text } }));
+    await learner.put("/api/state").send({ version: 3, events, forest: { lightups } }).expect(200);
+    const publish = (index, associate) => learner.post("/api/records").set("X-Practice-Draft", lightups[index].id)
+      .send({ ...original, eventId: events[index].id, ...(associate ? { sourceRecordId: record.id } : {}) });
+    for (const i of [1, 2, 3]) expect((await publish(i, true).expect(409)).body.code).toBe("PRACTICE_DRAFT_CHANGED");
+    expect((await publish(1, false).expect(201)).body.record).not.toHaveProperty("sourceRecordId");
+    expect((await publish(0, true).expect(201)).body.record.sourceRecordId).toBe(record.id);
+  });
+
+  it("rechecks both sides of a replication on disclosure, retry, withdrawal and deletion", async () => {
+    const author = await register("example-author");
+    const learner = await register("example-learner");
+    const reader = await register("example-reader");
+    const data = { treeId: TREE_ID, nodeId: NODE_ID, text: "原方法", visibility: "public", lightUp: true };
+    const { body: { record: source } } = await author.post("/api/records").send(data).expect(201);
+    const sourceUrl = "/api/records/" + source.id;
+    const alternate = { tutorialId: "linear-equation-move-terms", tutorialVersion: "seed-1" };
+    const post = () => learner.post("/api/records").set("Idempotency-Key", "linked-practice-00001")
+      .send({ ...data, ...alternate, text: "改用移项", sourceRecordId: source.id, visibility: "private" });
+    const { body: { record } } = await post().expect(201);
+    const resultUrl = "/api/records/" + record.id;
+    const profile = "/api/profiles/" + record.authorId;
+    const latest = async (agent) => (await agent.get(sourceUrl).expect(200)).body.replications;
+    const search = async () => (await reader.get("/api/records").query({ scope: "public", ...alternate, treeId: TREE_ID, nodeId: NODE_ID }).expect(200)).body;
+    expect(await latest(author)).toEqual([]);
+    await learner.patch(resultUrl).send({ visibility: "public" }).expect(200);
+    expect((await post().expect(200)).body.record.id).toBe(record.id);
+    const published = [{ id: record.id, authorName: record.authorName, createdAt: record.createdAt }];
+    expect(await latest(reader)).toEqual(published);
+    const filtered = await search();
+    expect(filtered.ownerId).toBe((await reader.get("/api/me")).body.user.id);
+    expect(filtered.records[0]).toMatchObject({ ...alternate, sourceRecordId: source.id });
+    await author.patch(sourceUrl).send({ visibility: "private" }).expect(200);
+    expect(await latest(author)).toEqual([]);
+    await reader.get(sourceUrl).expect(404);
+    const hidden = (item) => {
+      expect(item).toMatchObject({ id: record.id, sourceUnavailable: true });
+      expect(item).not.toHaveProperty("sourceRecordId");
+    };
+    hidden((await reader.get(resultUrl).expect(200)).body.record);
+    hidden((await reader.get(profile).expect(200)).body.records[0]);
+    hidden((await search()).records[0]);
+    hidden((await post().expect(200)).body.record);
+    hidden((await learner.patch(resultUrl).send({ visibility: "private" }).expect(200)).body.record);
+    await author.patch(sourceUrl).send({ visibility: "public" }).expect(200);
+    expect(await latest(reader)).toEqual([]);
+    await learner.patch(resultUrl).send({ visibility: "public" }).expect(200);
+    expect(await latest(reader)).toEqual(published);
+    await author.delete(sourceUrl).expect(200);
+    hidden((await reader.get(resultUrl).expect(200)).body.record);
+  });
+
+  it("shows the five most recent public results and rechecks restored links against the current node", async () => {
+    const author = await register("custom-author");
+    const learner = await register("custom-learner");
+    const { body: { node } } = await learner.post("/api/nodes").send({
+      treeId: TREE_ID, title: "新的方法", goal: "完成方程求解", visibility: "public", link: { type: "prereq", anchorId: NODE_ID }
+    }).expect(201);
+    const practice = { treeId: TREE_ID, nodeId: node.id, text: "求解", visibility: "public", lightUp: true };
+    const { body: { record } } = await author.post("/api/records").send(practice).expect(201);
+    const sourceUrl = "/api/records/" + record.id;
+    const results = [];
+    for (let i = 0; i < 6; i++) {
+      const result = await learner.post("/api/records").send({ ...practice, sourceRecordId: record.id }).expect(201);
+      results.push(result.body.record);
+    }
+    const ids = results.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).map((item) => item.id);
+    const latest = async () => (await author.get(sourceUrl).expect(200)).body.replications.map((item) => item.id);
+    expect(await latest()).toEqual(ids.slice(0, 5));
+    const { body: backup } = await learner.get("/api/account/export").expect(200);
+    await learner.post("/api/account/import").send(backup).expect(200);
+    const resultUrl = "/api/records/" + ids[0];
+    const { body: restored } = await learner.get(resultUrl).expect(200);
+    expect(restored.record).toMatchObject({ visibility: "private", sourceUnavailable: true });
+    expect(restored.record).not.toHaveProperty("sourceRecordId");
+    await learner.patch("/api/nodes/" + node.id).send({ visibility: "public" }).expect(200);
+    expect(await latest()).toEqual([]);
+    await learner.patch(resultUrl).send({ visibility: "public" }).expect(200);
+    expect(await latest()).toEqual([ids[0]]);
+  });
+
   it("keeps MySQL practice, public tutorial participation and personal progress separate", async () => {
     const owner = await register("sql-writer");
     const reader = await register("sql-reader");

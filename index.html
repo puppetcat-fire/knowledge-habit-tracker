@@ -109,6 +109,7 @@
               <div>
                 <h2>我现在在做什么</h2>
                 <p id="timer-preparation-hint">选一个习惯开始，或直接记录一次自由事件。</p>
+                <a id="resume-practice" class="hidden" data-practice-return="true"></a>
               </div>
               <span id="habit-reminder" class="inline-badge hidden"></span>
             </div>
@@ -177,6 +178,15 @@
                 <a id="node-aim-change" class="icon-button subtle" href="/platform/">换一条</a>
                 <button id="node-aim-clear" class="icon-button subtle" type="button">清除瞄准</button>
               </div>
+              <div id="practice-budget" class="practice-budget hidden">
+                <progress id="practice-elapsed" aria-label="本步计时进度"></progress>
+                <span id="practice-remaining"></span>
+              </div>
+              <details id="practice-instructions" class="practice-instructions hidden">
+                <summary>查看本步做法和自证要求</summary>
+                <div id="practice-instructions-body"></div>
+              </details>
+              <div id="practice-habit-actions" class="practice-habit-actions"></div>
               <div id="node-aim-notice" class="report soft-report hidden"></div>
             </div>
 
@@ -305,6 +315,7 @@
                     placeholder="例如：打开资料库、阅读旧记录、写下结论"
                   ></textarea>
                 </label>
+                <label id="habit-goal-option" class="hidden"><input type="checkbox" id="habit-use-goal"><span></span></label>
                 <button class="primary" type="submit">开始养成</button>
               </form>
             </div>
@@ -334,6 +345,7 @@
                 </div>
               </div>
 
+              <section id="habit-practice" aria-label="本周时间与练习目标"></section>
               <div class="habit-detail">
                 <div class="habit-detail-row">
                   <span>重复日志</span>

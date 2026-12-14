@@ -198,13 +198,20 @@ function installArchiveService(app, config, hooks) {
         return res.status(409).json({ ok: false, message: "备份需求标识与另一账号冲突，已停止恢复。" });
       }
       if (state) {
-        (state.events || []).forEach((event) => remapSnapshot(event.tutorialSnapshot));
+        const remapGoal = (goal) => {
+          if (goal?.tutorialId && goal.tutorialVersion) {
+            goal.tutorialVersion = versionAliases.get(goal.tutorialId + "::" + goal.tutorialVersion) || goal.tutorialVersion;
+          }
+        };
+        for (const habit of [state.habit, ...(state.habitLibrary || []), ...(state.habitHistory || [])]) remapGoal(habit?.practiceGoal);
+        (state.events || []).forEach((event) => {
+          remapSnapshot(event.tutorialSnapshot);
+          remapGoal(event.practiceGoal);
+        });
+        remapGoal(state.timer?.practiceContext?.practiceGoal);
         if (state.forest) {
           remapSnapshot(state.forest.selectedTutorial);
-          const plan = state.forest.plan;
-          if (plan?.tutorialId && plan.tutorialVersion) {
-            plan.tutorialVersion = versionAliases.get(plan.tutorialId + "::" + plan.tutorialVersion) || plan.tutorialVersion;
-          }
+          remapGoal(state.forest.plan);
           (state.forest.lightups || []).forEach((item) => remapSnapshot(item.tutorialSnapshot));
         }
         if (state.timer && state.timer.practiceContext) remapSnapshot(state.timer.practiceContext.tutorialSnapshot);

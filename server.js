@@ -566,7 +566,8 @@ ${worker}`
       const phrase = order === "relevance" ? terms.join(" ") : "";
       const relevance = new Map();
       const accessible = new Map();
-      const records = readRecords(config)
+      const allRecords = readRecords(config);
+      const records = allRecords
         .filter((record) => (!treeId || record.treeId === treeId) && (!nodeId || record.nodeId === nodeId))
         .filter((record) => {
           if (mine && record.authorId !== user.id) return false;
@@ -592,17 +593,17 @@ ${worker}`
           new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime() || right.id.localeCompare(left.id));
       if (searching) {
         const offset = (Number(page) - 1) * 20;
-        const matches = byTutorial ? presentRecords(config, records, { id: null }).filter((record) => !record.tutorialUnavailable) : records;
+        const matches = byTutorial ? presentRecords(config, records, { id: null }, allRecords).filter((record) => !record.tutorialUnavailable) : records;
         const pageRecords = matches.slice(offset, offset + 20);
-        const visible = byTutorial ? pageRecords : presentRecords(config, pageRecords, mine ? user : { id: null });
+        const visible = byTutorial ? pageRecords : presentRecords(config, pageRecords, mine ? user : { id: null }, allRecords);
         const items = visible.map(({ eventId, sourceSnapshot, sourceFingerprint, ...item }) => {
           void eventId; void sourceSnapshot; void sourceFingerprint;
           return item;
         });
-        return res.json({ ok: true, records: items, hasNext: matches.length > offset + 20,
+        return res.json({ ok: true, ownerId: user.id, records: items, hasNext: matches.length > offset + 20,
           ...(mine ? { lastPage: Math.max(1, Math.ceil(matches.length / 20)) } : {}) });
       }
-      return res.json({ ok: true, records: presentRecords(config, records, user) });
+      return res.json({ ok: true, ownerId: user.id, records: presentRecords(config, records, user, allRecords) });
     } catch (error) {
       return handleServerError(res, error);
     }
@@ -682,13 +683,21 @@ ${worker}`
     const viewer = authenticate(config, req);
     if (!viewer) return res.status(401).json({ ok: false, code: "UNAUTHENTICATED" });
     try {
-      const record = readRecords(config).find((item) => item.id === req.params.id);
+      const records = readRecords(config);
+      const record = records.find((item) => item.id === req.params.id);
       if (!canViewPractice(record, viewer)) {
         return res.status(404).json({ ok: false, code: "NOT_FOUND" });
       }
-      const [{ eventId, ...item }] = presentRecords(config, [record], viewer);
+      const [{ eventId, ...item }] = presentRecords(config, [record], viewer, records);
       void eventId;
-      return res.json({ ok: true, record: item, ownerId: viewer.id, canBookmark: Boolean(discoverablePractice(record)),
+      const canBookmark = Boolean(discoverablePractice(record));
+      // The reverse link is derived at read time. A withdrawal on either side removes it immediately.
+      const replications = canBookmark && record.lightUp === true ? records
+        .filter((result) => result.visibility !== "private" && matchesPracticeSource(result, record))
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id))
+        .slice(0, 5)
+        .map(({ id, authorName, createdAt }) => ({ id, authorName, createdAt })) : [];
+      return res.json({ ok: true, record: item, ownerId: viewer.id, canBookmark, replications,
         revision: record.authorId === viewer.id ? stateRevision(record) : null,
         bookmarked: readPracticeBookmarks().some((bookmark) => bookmark.ownerId === viewer.id && bookmark.recordId === record.id) });
     } catch (error) {
@@ -715,7 +724,7 @@ ${worker}`
       const replay = requestRecordId && records.find((record) => record.id === requestRecordId && record.authorId === user.id);
       if (replay) {
         if (replay.treeId !== req.body?.treeId || replay.nodeId !== req.body?.nodeId) return res.status(409).json({ ok: false, code: "RECORD_REQUEST_TARGET_CHANGED" });
-        return res.json({ ok: true, record: replay });
+        return res.json({ ok: true, record: presentPracticeSource(config, replay, records) });
       }
       const draftId = req.get("X-Practice-Draft");
       if (draftId !== undefined) {
@@ -726,8 +735,11 @@ ${worker}`
           (item.status === "draft" || (item.status === "confirmed" && item.visibility === "private")));
         const event = events.find((item) => item && item.id === draft?.eventId);
         const source = draft?.tutorialSnapshot || event?.tutorialSnapshot;
+        const goal = event?.practiceGoal;
+        const wrongSource = req.body?.sourceRecordId != null && (goal?.sourceRecordId !== req.body.sourceRecordId ||
+          goal?.treeId !== req.body.treeId || goal?.targetId !== req.body.nodeId);
         if (!draft || draft.treeId !== req.body?.treeId || draft.nodeId !== req.body?.nodeId ||
-            draft.eventId !== req.body?.eventId || (draft.evidence?.detail || "完成了这次实践") !== req.body?.text ||
+            draft.eventId !== req.body?.eventId || wrongSource || (draft.evidence?.detail || "完成了这次实践") !== req.body?.text ||
             (draft.tutorialId || source?.id || null) !== (req.body?.tutorialId || null) ||
             (source?.version || null) !== (req.body?.tutorialVersion || null)) {
           return res.status(409).json({ ok: false, code: "PRACTICE_DRAFT_CHANGED", message: "草稿已在另一页面修改或移除，请刷新并核对最新内容后再确认。" });
@@ -735,7 +747,7 @@ ${worker}`
       }
       const existing = typeof req.body?.eventId === "string" && req.body.eventId && records.find((record) =>
         record.authorId === user.id && record.eventId === req.body.eventId && record.treeId === req.body.treeId && record.nodeId === req.body.nodeId);
-      if (existing) return res.json({ ok: true, record: existing });
+      if (existing) return res.json({ ok: true, record: presentPracticeSource(config, existing, records) });
       const validation = validateRecordPayload(req.body, config);
       if (validation.ok === false) {
         return res.status(400).json({
@@ -752,6 +764,17 @@ ${worker}`
       const privateScope = (scopedNode && scopedNode.visibility === "private") || (scopedTree && scopedTree.visibility === "private");
       if (privateScope && req.body.visibility === "public") return res.status(400).json({ ok: false, message: "先公开展示知识树和节点，再分享这次实践。" });
       const visibility = privateScope || req.body.visibility === "private" ? "private" : "public";
+      const sourceRecordId = req.body.sourceRecordId;
+      if (sourceRecordId != null) {
+        if (req.body.lightUp !== true || typeof sourceRecordId !== "string" || !RECORD_SCOPE_PATTERN.test(sourceRecordId)) {
+          return res.status(400).json({ ok: false, code: "INVALID_PRACTICE_SOURCE", message: "只有完成自证时才能关联一条有效的参考实践。" });
+        }
+        const source = records.find((item) => item.id === sourceRecordId);
+        const result = { sourceRecordId, authorId: user.id, treeId: payload.treeId, nodeId: payload.nodeId, lightUp: true };
+        if (!matchesPracticeSource(result, source) || !discoverablePractice(source)) {
+          return res.status(409).json({ ok: false, code: "PRACTICE_SOURCE_UNAVAILABLE", message: "这条参考实践已不可用或与目标不符。取消关联后可以继续保存。" });
+        }
+      }
       if (req.body.tutorialId) {
         const seedMethod = seed.tutorials.find((tutorial) => tutorial.treeId === payload.treeId && tutorial.id === req.body.tutorialId && tutorial.nodeId === payload.nodeId);
         const customMethods = readJsonFile(path.join(config.dataDir, "tutorials.json"), []);
@@ -787,6 +810,7 @@ ${worker}`
         eventId: payload.eventId,
         visibility,
         lightUp: req.body.lightUp === true,
+        ...(sourceRecordId ? { sourceRecordId } : {}),
         tutorialId: typeof req.body.tutorialId === "string" ? req.body.tutorialId.slice(0, 64) : null,
         tutorialVersion: typeof req.body.tutorialVersion === "string" ? req.body.tutorialVersion.slice(0, 64) : null
       };
@@ -864,7 +888,7 @@ ${worker}`
         record.visibilityRevision = nodeCrypto.randomUUID();
         writeJsonFile(config.recordsPath, records);
       }
-      return res.json({ ok: true, record });
+      return res.json({ ok: true, record: presentPracticeSource(config, record, records) });
     } catch (error) { return handleServerError(res, error); }
   });
 
@@ -1275,13 +1299,36 @@ function readSessions(config) {
   return sessions;
 }
 
-function presentRecords(config, records, viewer) {
+// A learner may use another method. The shared goal and the two authors determine eligibility.
+function matchesPracticeSource(result, source) {
+  return source?.lightUp === true && result.lightUp === true &&
+    source.id === result.sourceRecordId && source.authorId !== result.authorId &&
+    source.treeId === result.treeId && source.nodeId === result.nodeId;
+}
+
+function presentPracticeSource(config, record, records, customNodes) {
+  if (record.sourceRecordId == null) return record;
+  const source = records instanceof Map ? records.get(record.sourceRecordId) : records.find((item) => item.id === record.sourceRecordId);
+  const { sourceRecordId, sourceUnavailable, ...fields } = record;
+  void sourceUnavailable;
+  if (matchesPracticeSource(record, source) && source.visibility !== "private" &&
+      canAccessNode(config, source.treeId, source.nodeId, { id: null }, customNodes)) {
+    return { ...fields, sourceRecordId };
+  }
+  return { ...fields, sourceUnavailable: true };
+}
+
+function presentRecords(config, records, viewer, allRecords) {
   const hasSources = records.some((record) => record.tutorialId && record.tutorialVersion);
   const custom = hasSources ? readJsonFile(path.join(config.dataDir, "tutorials.json"), []) : [];
   if (!Array.isArray(custom)) throw new Error("方法资料格式损坏。");
   const methods = new Map(custom.map((item) => [item.id, item]));
-  const nodes = new Map(readCustomNodes(config).nodes.map((node) => [node.treeId + "::" + node.id, node]));
-  return records.map((record) => {
+  const customNodes = readCustomNodes(config);
+  const nodes = new Map(customNodes.nodes.map((node) => [node.treeId + "::" + node.id, node]));
+  const sources = records.some((item) => item.sourceRecordId != null)
+    ? new Map((allRecords || readRecords(config)).map((item) => [item.id, item])) : null;
+  return records.map((raw) => {
+    const record = presentPracticeSource(config, raw, sources, customNodes);
     // 社区保存的来源快照是完整的实践凭据。其他读者通过版本接口核对来源。
     const { sourceSnapshot, sourceFingerprint, visibilityRevision, ...publicFields } = record;
     void sourceSnapshot;
@@ -1325,9 +1372,9 @@ function hasCustomNode(config, treeId, nodeId) {
   return readCustomNodes(config).nodes.some((node) => node && node.id === nodeId && node.treeId === treeId);
 }
 
-function canAccessNode(config, treeId, nodeId, user) {
+function canAccessNode(config, treeId, nodeId, user, customNodes) {
   if (seed.nodeFor(treeId, nodeId)) return true;
-  const data = readCustomNodes(config);
+  const data = customNodes || readCustomNodes(config);
   const tree = data.trees.find((item) => item.id === treeId);
   if (tree && tree.visibility === "private" && (!user.id || tree.ownerId !== user.id)) return false;
   return data.nodes.some((node) => node.id === nodeId && node.treeId === treeId &&

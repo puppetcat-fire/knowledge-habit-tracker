@@ -36,16 +36,33 @@
     return node ? { treeId: tree.tree.id, nodeId: node.id, title: node.title || node.id, goal: node.goal || "", verifyHint: node.verifyHint || "", estMinutes: node.estMinutes || 10, reason } : null;
   }
 
-  function normalizePlan(value) {
-    const valid = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
-    if (!value || !valid(value.treeId) || !valid(value.targetId)) return null;
-    const plan = { treeId: value.treeId, targetId: value.targetId,
-      remainingMs: Number.isFinite(value.remainingMs) ? Math.max(0, Math.min(value.remainingMs, 900000)) : 900000 };
-    if (valid(value.tutorialId) && valid(value.tutorialVersion)) {
-      plan.tutorialId = value.tutorialId;
-      plan.tutorialVersion = value.tutorialVersion;
+  const validId = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+
+  // A goal can outlive several sessions. A step's tutorial is stored on the event separately.
+  function practiceGoal(value) {
+    if (!value || !validId(value.treeId) || !validId(value.targetId)) return null;
+    const goal = { treeId: value.treeId, targetId: value.targetId };
+    if (validId(value.tutorialId) && validId(value.tutorialVersion)) {
+      goal.tutorialId = value.tutorialId;
+      goal.tutorialVersion = value.tutorialVersion;
     }
-    if (valid(value.stepId) && Number.isInteger(value.minutes) && value.minutes > 0 && value.minutes <= 15) {
+    if (validId(value.sourceRecordId)) goal.sourceRecordId = value.sourceRecordId;
+    return goal;
+  }
+
+  function sameGoal(left, right) {
+    const a = practiceGoal(left);
+    const b = practiceGoal(right);
+    return !!(a && b && a.treeId === b.treeId && a.targetId === b.targetId && a.tutorialId === b.tutorialId &&
+      a.tutorialVersion === b.tutorialVersion && a.sourceRecordId === b.sourceRecordId);
+  }
+
+  function normalizePlan(value) {
+    const goal = practiceGoal(value);
+    if (!goal) return null;
+    const plan = { ...goal, remainingMs: Number.isFinite(value.remainingMs) ? Math.max(0, Math.min(value.remainingMs, 900000)) : 900000 };
+    if (validId(value.habitId)) plan.habitId = value.habitId;
+    if (validId(value.stepId) && Number.isInteger(value.minutes) && value.minutes > 0 && value.minutes <= 15) {
       plan.stepId = value.stepId;
       plan.minutes = value.minutes;
     }
@@ -53,12 +70,21 @@
   }
 
   function planRoute(hash) {
-    const match = /^#plan\/([^/]+)\/([^/]+)(?:\/tutorial\/([^/]+)\/([^/]+))?$/.exec(hash);
+    const match = /^#plan\/([^/]+)\/([^/]+)(?:\/tutorial\/([^/]+)\/([^/]+))?(?:\/practice\/([^/]+))?$/.exec(hash);
     if (!match) return null;
     try {
-      const [, treeId, targetId, tutorialId, tutorialVersion] = match.map((part) => part && decodeURIComponent(part));
-      return normalizePlan({ treeId, targetId, tutorialId, tutorialVersion });
+      const [, treeId, targetId, tutorialId, tutorialVersion, sourceRecordId] = match.map((part) => part && decodeURIComponent(part));
+      if ([tutorialId, tutorialVersion, sourceRecordId].some((id) => id !== undefined && !validId(id))) return null;
+      return normalizePlan({ treeId, targetId, tutorialId, tutorialVersion, sourceRecordId });
     } catch { return null; }
+  }
+
+  function planHash(plan) {
+    const goal = practiceGoal(plan);
+    if (!goal) return "";
+    const { treeId, targetId, tutorialId, tutorialVersion, sourceRecordId } = goal;
+    return "#plan/" + treeId + "/" + targetId + (tutorialId ? "/tutorial/" + tutorialId + "/" + tutorialVersion : "") +
+      (sourceRecordId ? "/practice/" + sourceRecordId : "");
   }
 
   function planPractice(tree, targetId, lightups, minutes = 15) {
@@ -105,18 +131,36 @@
     return date;
   }
 
+  function habitWeek(habit, events, now = new Date()) {
+    const monday = weekStart(now);
+    const days = Array.from({ length: 7 }, () => ({ count: 0, durationMs: 0 }));
+    if (!habit || !monday) return days;
+    forEachHabitEvent(habit, events, now, (event, time) => {
+      if (time < monday.getTime()) return;
+      const day = days[(new Date(time).getDay() + 6) % 7];
+      day.count++;
+      if (event.source === "timer" && Number.isFinite(event.durationMs) && event.durationMs > 0) day.durationMs += event.durationMs;
+    });
+    return days;
+  }
+
+  function forEachHabitEvent(habit, events, now, visit) {
+    const seen = new Set();
+    const startTime = Date.parse(habit.startDate);
+    for (const event of events || []) {
+      if (event.habitId !== habit.id || event.source === "quick-note" || (event.id && seen.has(event.id))) continue;
+      const time = Date.parse(event.createdAt);
+      if (!Number.isFinite(time) || time > Number(now) || time < startTime) continue;
+      if (event.id) seen.add(event.id);
+      visit(event, time);
+    }
+  }
+
   function habitMilestone(habit, events, now = new Date()) {
     const currentWeek = weekStart(now);
     if (!habit || !currentWeek) return { achieved: false, counts: [0, 0, 0, 0] };
     const countsByWeek = new Map();
-    const seen = new Set();
-    const startTime = Date.parse(habit.startDate);
-    (events || []).forEach((event) => {
-      if (event.habitId !== habit.id || event.source === "quick-note") return;
-      const eventTime = Date.parse(event.createdAt);
-      if (!Number.isFinite(eventTime) || eventTime > Number(now) || (Number.isFinite(startTime) && eventTime < startTime)) return;
-      if (event.id && seen.has(event.id)) return;
-      if (event.id) seen.add(event.id);
+    forEachHabitEvent(habit, events, now, (event) => {
       const key = weekStart(event.createdAt).getTime();
       countsByWeek.set(key, (countsByWeek.get(key) || 0) + 1);
     });
@@ -190,7 +234,7 @@
     };
   }
 
-  const rules = { normalizePlan, planRoute, normalizeSharedState, hasUnfinishedTimer, recommendNextAction, planPractice, habitMilestone, tutorialSnapshot };
+  const rules = { practiceGoal, sameGoal, planHash, habitWeek, normalizePlan, planRoute, normalizeSharedState, hasUnfinishedTimer, recommendNextAction, planPractice, habitMilestone, tutorialSnapshot };
   root.KHTProductRules = rules;
   if (typeof module !== "undefined" && module.exports) module.exports = rules;
 })(globalThis);

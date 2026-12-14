@@ -671,7 +671,7 @@
     try { await refresh(); } catch (error) { message.textContent = error.message; }
   }
 
-  async function discover(view) {
+  function discover(view) {
     const practice = view === "practice";
     const tutorials = view === "tutorial-search";
     const label = practice ? "实践" : tutorials ? "教程" : "需求";
@@ -765,26 +765,43 @@
     section.setAttribute("aria-label", "搜索" + label);
     element("demand-pages").setAttribute("aria-label", label + "搜索分页");
     section.hidden = false;
-    message.textContent = `正在读取${label}…`;
-    try {
-      const endpoint = practice ? "/api/records" : tutorials ? "/api/tutorial-search" : "/api/knowledge-demands";
-      const filters = { q, scope, ...orderParams, ...authorParams, ...nodeParams, ...versionParams,
-        ...(!authoredContent ? { responseState: responseField.value } : {}),
-        ...(practice && scope === "mine" ? { visibility: visibilityField.value } : {}) };
-      const response = await fetch(endpoint + "?" + new URLSearchParams({ ...filters, page }));
-      if (response.status === 401) throw loginRequired();
-      const data = await response.json();
-      if (nodeScope && !practice) askInNode.hidden = !data.nodeAvailable;
-      if (!response.ok) throw new Error(data.message || "暂时无法读取结果，请刷新后重试。");
+    const endpoint = practice ? "/api/records" : tutorials ? "/api/tutorial-search" : "/api/knowledge-demands";
+    const filters = { q, scope, ...orderParams, ...authorParams, ...nodeParams, ...versionParams,
+      ...(!authoredContent ? { responseState: responseField.value } : {}),
+      ...(practice && scope === "mine" ? { visibility: visibilityField.value } : {}) };
+    const list = element("demand-results");
+    const pages = element("demand-pages");
+    let generation = 0;
+    function clearResults() {
+      generation += 1;
+      list.replaceChildren();
+      pages.replaceChildren();
+    }
+    async function refreshResults() {
+      clearResults();
+      const request = generation;
+      message.textContent = `正在读取${label}…`;
+      try {
+        const response = await fetch(endpoint + "?" + new URLSearchParams({ ...filters, page }));
+        if (request !== generation) return;
+        if (response.status === 401) throw loginRequired();
+        const data = await response.json();
+        if (request !== generation) return;
+        if (nodeScope && !practice) askInNode.hidden = !data.nodeAvailable;
+        if (!response.ok) throw new Error(data.message || "暂时无法读取结果，请刷新后重试。");
+        element("product-login").hidden = true;
+        renderResults(data);
+      } catch (error) { if (request === generation) message.textContent = error.message; }
+    }
+    function renderResults(data) {
       if (practice && scope === "mine" && Number.isInteger(data.lastPage) && data.lastPage >= 1 && page > data.lastPage) {
         window.location.replace("?" + new URLSearchParams({ view, ...filters, page: data.lastPage }));
         return;
       }
-      const list = element("demand-results");
       const items = practice ? data.records : data.items;
       for (const item of items) {
         if (practice) {
-          list.append(practiceResult(item, false, scope === "mine"));
+          list.append(practiceResult(item, data.ownerId, { showVisibility: scope === "mine" }));
           continue;
         }
         const row = document.createElement("li");
@@ -822,7 +839,6 @@
         if (item.acceptedAnswerId && item.acceptedAnswerId !== item.matchedAnswerId) row.append(" · ", acceptedDemandLink(item, detailUrl));
         list.append(row);
       }
-      const pages = element("demand-pages");
       for (const [enabled, destination, label] of [[page > 1, page - 1, "上一页"], [data.hasNext, page + 1, "下一页"]]) {
         if (!enabled) continue;
         const link = document.createElement("a");
@@ -832,10 +848,15 @@
       }
       message.textContent = items.length ? "" : scope === "following" ? `没有符合条件的关注作者${label}。` :
         `没有找到符合条件的${practice && scope !== "mine" ? "公开实践" : label}。`;
-    } catch (error) { message.textContent = error.message; }
+    }
+    if (practice) document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") void refreshResults();
+      else clearResults();
+    });
+    void refreshResults();
   }
 
-  function practiceResult(item, detail = false, showVisibility = false) {
+  function practiceResult(item, viewerId, { detail = false, showVisibility = false } = {}) {
     const row = document.createElement("li");
     row.className = "practice-result";
     const author = document.createElement("a");
@@ -890,12 +911,26 @@
     const actions = document.createElement("div");
     actions.className = "practice-links";
     row.append(actions);
+    if (item.sourceUnavailable) {
+      const note = document.createElement("span");
+      note.className = "practice-hint";
+      note.textContent = "原实践已不可查看";
+      actions.append(note);
+    } else if (item.sourceRecordId) {
+      const origin = document.createElement("a");
+      origin.href = practiceDetailLink(item.sourceRecordId);
+      origin.textContent = "查看参考的实践";
+      actions.append(origin);
+    }
     actions.append(target);
     if (item.lightUp) {
       const plan = document.createElement("a");
       plan.href = "./#plan/" + [item.treeId, item.nodeId].map(encodeURIComponent).join("/");
       plan.textContent = "我也想做到 · 安排接下来 15 分钟";
       if (item.tutorialId && item.tutorialVersion) plan.href += "/tutorial/" + [item.tutorialId, item.tutorialVersion].map(encodeURIComponent).join("/");
+      if (!showVisibility && viewerId && item.authorId !== viewerId && item.visibility !== "private") {
+        plan.href += "/practice/" + encodeURIComponent(item.id);
+      }
       plan.className = "practice-plan";
       actions.append(plan);
     }
@@ -1125,6 +1160,27 @@
     }
   }
 
+  function renderReplications(items = []) {
+    const list = element("practice-replication-list");
+    list.replaceChildren();
+    for (const item of items) {
+      const row = document.createElement("li");
+      const link = document.createElement("a");
+      link.href = practiceDetailLink(item.id);
+      link.textContent = "查看" + item.authorName + "的实践";
+      row.append(link);
+      const date = new Date(item.createdAt);
+      if (Number.isFinite(date.getTime())) {
+        const time = document.createElement("time");
+        time.dateTime = date.toISOString();
+        time.textContent = date.toLocaleString("zh-CN");
+        row.append(time);
+      }
+      list.append(row);
+    }
+    element("practice-replications").hidden = !list.childElementCount;
+  }
+
   async function showPractice() {
     element("product-title").textContent = "实践详情";
     element("practice-detail").hidden = false;
@@ -1139,15 +1195,24 @@
       if (response.status === 401) throw loginRequired();
       if (response.status === 404) throw new Error("这条实践目前不可访问。");
       if (!response.ok) throw new Error("暂时无法读取实践，请刷新后重试。");
-      const { record, ownerId, canBookmark, bookmarked, revision } = await response.json();
+      const initial = await response.json();
+      const { record, ownerId, canBookmark, bookmarked, revision } = initial;
       const content = element("practice-detail-content");
-      content.append(practiceResult(record, true));
+      function renderPractice(data) {
+        // The original record backs the edit form. Never reuse withdrawn source links after an edit.
+        if (revision) {
+          record.sourceRecordId = data.record.sourceRecordId;
+          record.sourceUnavailable = data.record.sourceUnavailable;
+        }
+        content.replaceChildren(practiceResult(data.record, ownerId, { detail: true }));
+        renderReplications(data.canBookmark ? data.replications : []);
+      }
+      renderPractice(initial);
       const refreshDiscussion = canBookmark ? showPracticeDiscussion(record.id, ownerId) : null;
       const panel = element("practice-detail");
       const bookmarkButton = element("practice-bookmark");
       let saved = bookmarked;
       let bookmarkChange = 0;
-      let renderedRecord = JSON.stringify(record);
       let verification = 0;
       function renderBookmark() {
         bookmarkButton.textContent = saved ? "取消收藏" : "收藏实践";
@@ -1161,9 +1226,9 @@
           if (latest.ok) {
             const data = await latest.json();
             if (request !== verification) return;
-            const latestRecord = JSON.stringify(data.record);
             const editing = Boolean(revision && !element("practice-edit-form").hidden);
             if (editing && data.ownerId === ownerId && data.revision) {
+              renderPractice(data);
               if (!data.canBookmark) {
                 element("practice-discussion").hidden = true;
                 element("practice-copy-link").hidden = true;
@@ -1174,11 +1239,8 @@
               return;
             }
             if (data.ownerId === ownerId && data.canBookmark === canBookmark &&
-                (revision ? data.revision === revision && latestRecord === renderedRecord : !data.revision)) {
-              if (latestRecord !== renderedRecord) {
-                content.replaceChildren(practiceResult(data.record, true));
-                renderedRecord = latestRecord;
-              }
+                (revision ? data.revision === revision && data.record.tutorialArchived === record.tutorialArchived : !data.revision)) {
+              renderPractice(data);
               if (!bookmarkButton.disabled && bookmarkVersion === bookmarkChange) {
                 saved = data.bookmarked;
                 renderBookmark();
@@ -1202,15 +1264,20 @@
         panel.hidden = true;
         window.location.reload();
       }
+      function concealPractice() {
+        verification += 1;
+        panel.hidden = true;
+        content.replaceChildren();
+        renderReplications();
+      }
       window.addEventListener("pageshow", (event) => {
         if (!event.persisted) return;
-        panel.hidden = true;
+        concealPractice();
         void verifyPractice();
       });
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState !== "visible") {
-          verification += 1;
-          panel.hidden = true;
+          concealPractice();
           return;
         }
         void verifyPractice();
@@ -1311,7 +1378,7 @@
           }
           record.text = result.current.text;
           revision = result.current.revision;
-          content.replaceChildren(practiceResult(record, true));
+          content.replaceChildren(practiceResult(record, ownerId, { detail: true }));
           message.textContent = "正文已更新，请核对后再点公开分享。";
           visibility.disabled = false;
           edit.disabled = false;
@@ -1362,7 +1429,7 @@
           record.text = latest.text;
           record.visibility = latest.visibility;
           revision = latest.revision;
-          content.replaceChildren(practiceResult(record, true));
+          content.replaceChildren(practiceResult(record, ownerId, { detail: true }));
           if (visibilityChanged) void verifyPractice();
           currentText.textContent = latest.text || "（正文为空）";
           conflict.hidden = false;
@@ -1375,7 +1442,7 @@
         if (!response.ok) throw new Error(result.message || "实践正文保存失败，请重试。");
         record.text = result.text;
         revision = result.revision;
-        content.replaceChildren(practiceResult(record, true));
+        content.replaceChildren(practiceResult(record, ownerId, { detail: true }));
         clearConflict();
         if (field.value === draft) {
           if (record.visibility !== initialVisibility) {

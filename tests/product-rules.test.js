@@ -86,3 +86,26 @@ it("keeps the source version while allocating only the remaining minutes to unfi
   expect(steps.map(({ node, minutes }) => [node.id, minutes])).toEqual([["mysql-filter", 10], ["mysql-group", 2]]);
   expect(steps[1].partial).toBe(true);
 });
+
+it("counts each actual habit session once and keeps manual entries untimed", () => {
+  const { habitWeek } = require("../product-rules");
+  const now = new Date(2026, 11, 16, 12);
+  const habit = { id: "sql", startDate: new Date(2026, 11, 1).toISOString() };
+  const session = { id: "a", habitId: "sql", source: "timer", createdAt: new Date(2026, 11, 14, 13).toISOString(), durationMs: 90000 };
+  const days = habitWeek(habit, [session, session, { ...session, id: "b", source: "manual" },
+    { ...session, id: "c", source: "quick-note" }, { ...session, id: "d", habitId: "other" },
+    { ...session, id: "e", createdAt: new Date(2026, 11, 13).toISOString() },
+    { ...session, id: "f", createdAt: new Date(2026, 11, 17).toISOString() }], now);
+  expect(days[0]).toEqual({ count: 2, durationMs: 90000 });
+  expect(days.slice(1).every((day) => !day.count && !day.durationMs)).toBe(true);
+});
+
+it("round trips goal references with and without tutorials and rejects malformed practice links", () => {
+  const { planRoute, planHash, practiceGoal } = require("../product-rules");
+  for (const method of ["", "/tutorial/intro/v1"]) {
+    const route = "#plan/mysql/mysql-select" + method + "/practice/record-1";
+    expect(planHash(planRoute(route))).toBe(route);
+    expect(practiceGoal(planRoute(route))).not.toHaveProperty("remainingMs");
+  }
+  expect(planRoute("#plan/mysql/mysql-select/practice/%2F")).toBeNull();
+});

@@ -1232,3 +1232,45 @@ textarea { line-height: 1.7; }
   #todo-text::placeholder { color: transparent; }
   .sidebar-compact #todo-form, .sidebar-compact .sidebar-todos { display: none; }
 }
+#habit-library .panel { overflow-wrap: anywhere; }
+#habit-library .habit-main + .habit-main { padding-top: 14px; border-top: 1px solid var(--line); }
+#habit-library .habit-summary h3 { font-size: 17px; margin-bottom: 4px; }
+#habit-library .habit-summary p { font-size: 13px; line-height: 1.6; }
+#habit-library .habit-actions { flex-shrink: 0; }
+
+#node-aim-line { border-color: #cbd9f4; gap: 10px; min-width: 0; }
+#node-aim-line .input-row { align-items: center; flex-wrap: wrap; gap: 8px; }
+#node-aim-label { flex: 1 1 240px; color: var(--text); background: none; padding: 0; font-size: 14px; overflow-wrap: anywhere; }
+#node-aim-line .icon-button { flex: 0 0 auto; min-width: 0; width: auto; padding: 6px 9px; }
+.practice-instructions { min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.practice-instructions summary { color: var(--primary-strong); font-weight: 600; cursor: pointer; padding-block: 4px; }
+#practice-instructions-body { padding-inline: 12px; border-left: 2px solid #9eb6ec; }
+#practice-instructions-body p { white-space: pre-wrap; margin: 8px 0; }
+#practice-instructions-body pre { background: #172940; color: #f3f6fa; border-radius: 8px; font-size: 13px; padding: 12px; white-space: pre-wrap; }
+.practice-habit-actions, .practice-week-heading, .habit-resume { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.practice-habit-actions { color: var(--muted); font-size: 13px; }
+.practice-habit-actions:empty { display: none; }
+.practice-habit-actions button { text-align: left; overflow-wrap: anywhere; }
+#habit-goal-option { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+#habit-use-goal { flex: none; width: 18px; height: 18px; }
+#habit-practice { min-width: 0; }
+.practice-week-heading, .habit-resume { justify-content: space-between; font-size: 14px; }
+.practice-week-heading span, .habit-resume p { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; margin: 0; }
+.practice-week { list-style: none; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); padding: 0; gap: clamp(4px, 1vw, 14px); margin-block: 12px 0; }
+.practice-week li { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.practice-week b { color: var(--text); font-weight: 600; }
+.week-track { background: var(--line); height: 5px; border-radius: 5px; overflow: hidden; }
+.week-track span { display: block; background: var(--primary); height: 100%; }
+.habit-resume { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; overflow-wrap: anywhere; }
+.habit-resume a { color: var(--primary-strong); font-weight: 600; }
+@media (max-width: 560px) {
+  #node-aim-line .input-row { display: flex; flex-direction: row; }
+  #node-aim-label { flex-basis: 100%; }
+}
+
+.practice-budget { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; color: var(--primary-strong); font-size: 13px; font-variant-numeric: tabular-nums; }
+.practice-budget progress { flex: 1 1 130px; min-width: 0; width: 100%; height: 8px; accent-color: var(--primary); }
+
+#resume-practice { display: inline-block; color: var(--primary-strong); font-size: 14px; margin-top: 4px; font-weight: 600; text-underline-offset: 3px; }
+.practice-week small { font-size: 11px; overflow-wrap: anywhere; }
+#habit-weekly-status { font-size: 16px; line-height: 1.6; }

@@ -740,3 +740,15 @@ input[type="text"], input[type="password"], input[type="number"], select, textar
 .sql-example .tutorial-head { justify-content: space-between; }
 .detail-body, .detail-block, .record-item { min-width: 0; }
 @media (max-width: 600px) { .sql-example pre { white-space: pre-wrap; overflow-wrap: anywhere; } }
+
+.plan-body { min-width: 0; overflow-wrap: anywhere; }
+.practice-source { margin-block: 12px; padding-inline-start: 14px; border-inline-start: 2px solid #91b5ed; font-size: 14px; }
+.practice-source a { color: #c9dfff; text-underline-offset: 3px; }
+.practice-source p { margin: 5px 0; color: #e0ebfa; white-space: pre-wrap; }
+.source-option { font-size: 14px; margin-block: 12px; }
+
+@media (max-width: 600px) {
+  .record-actions { display: grid; grid-template-columns: 1fr; }
+  .record-actions button { width: 100%; }
+  .record-actions .danger { justify-self: end; width: auto; padding: 6px 12px; }
+}
